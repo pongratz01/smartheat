@@ -284,3 +284,16 @@ def test_overshoot_learning():
     # plan changed -> cycle dropped
     cyc, _ = observe(None, t0, 21.5, 21.5, True)
     assert observe(cyc, t0 + timedelta(minutes=5), 21.6, 19.0, False) == (None, None)
+
+
+def test_version_consistent():
+    """manifest.json, panel version and the newest CHANGELOG entry must agree –
+    otherwise no release is created and HACS shows a commit number."""
+    import json
+    import re
+    from pathlib import Path
+    base = Path(__file__).parent.parent / "custom_components" / "smartheat"
+    manifest = json.loads((base / "manifest.json").read_text())["version"]
+    ws = re.search(r'^VERSION = "(.+)"', (base / "websocket.py").read_text(), re.M).group(1)
+    top = re.search(r"^## (\S+)", (base / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
+    assert manifest == ws == top

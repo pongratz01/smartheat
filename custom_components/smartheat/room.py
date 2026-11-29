@@ -1,6 +1,8 @@
 """Room controller: evaluates one room and drives its thermostats."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import asyncio
 import json
 from collections import deque
@@ -26,6 +28,7 @@ from .const import (
     SIGNAL_UPDATE,
 )
 from .device_schedule import payload_confirmed, sonoff_legacy_payload, to_aqara_e1, to_sonoff_trvzb
+from .overshoot import brake_setpoint, brake_wanted, learned_lead, observe, update_lead
 from .engine import Decision, RoomInputs, decide
 from .health import ROLE_LABEL, Issue, check as health_check, last_seen_iso
 from .helpers import area_entities, entity_device_id
@@ -67,6 +70,8 @@ def default_room(area_id: str) -> dict:
         "ac_power": None,
         "sunny": False,                # south-facing: a bit lower on sunny days
         "profiles": {},                # profile name -> schedule (Normal = "schedule")
+        "overshoot_protect": True,     # close the valve early (learned after-heating)
+        "max_temp": None,              # never warmer than this (manual, boost, sun …)
     }
 
 
@@ -115,6 +120,8 @@ class RoomController:
         self._inferred: dict[str, bool] = {}
         self._window_long_sent = False
         self._no_manual_until: datetime | None = None
+        self._brake = False                 # valve closed early (learned after-heating)
+        self._cycle = None                  # overshoot observation
         self._offline_since: dict[str, datetime] = {}
         self._offline_sent: set[str] = set()
         self._battery_sent: set[str] = set()
@@ -123,6 +130,7 @@ class RoomController:
         self._noheat: dict | None = None
         self.no_heat: dict | None = None
         self._drop_until: datetime | None = None
+        self._drop_ignore_until: datetime | None = None
         self._episode: dict | None = None
         self._last_vent_event: datetime | None = None
         self._aired_notified = False
@@ -449,7 +457,11 @@ class RoomController:
             ),
         )
         self.decision = decide(inputs, now)
+        mx = cfg.get("max_temp")
+        if mx is not None and self.decision.temp is not None and self.decision.temp > float(mx):
+            self.decision = replace(self.decision, temp=float(mx))
         self._analyse_air(now)
+        self._brake = self._brake_wanted()
         if self.decision.control:
             for therm in cfg.get("thermostats", []):
                 await self._apply(therm, self.decision, now)
@@ -459,9 +471,13 @@ class RoomController:
     async def async_tick(self) -> None:
         now = dt_util.now()
         await self.async_evaluate()
+        self._observe_overshoot(now)
         counters = self._counters(now)
         if self.status_heating():
             counters["heating"] += 1
+        d, cur = self.decision, self.current_temperature
+        if d and d.control and d.hvac == "heat" and d.temp is not None and cur is not None and cur >= d.temp + 0.5:
+            counters["over"] = counters.get("over", 0) + 1
         if self._window_raw_open:
             counters["window"] += 1
         self._learn(now)
@@ -478,6 +494,15 @@ class RoomController:
     def drop_active(self, now: datetime | None = None) -> bool:
         now = now or dt_util.now()
         return bool(self._drop_until and now < self._drop_until and not self.window_entities_open_known())
+
+    async def async_dismiss_drop(self, hours: float = 2.0) -> None:
+        """'No window open – keep heating': end the pause and don't ask again for a while."""
+        now = dt_util.now()
+        self._drop_until = None
+        self._temp_hist.clear()
+        self._drop_ignore_until = now + timedelta(hours=hours)
+        await self.manager.notifier.async_clear(["window_drop"], self.area_id)
+        await self.async_evaluate()
 
     def window_entities_open_known(self) -> bool:
         """A real window sensor says open – then the sensor logic handles it."""
@@ -496,6 +521,8 @@ class RoomController:
         recent = [t for ts, t in self._temp_hist if now - ts <= window]
         if self._drop_until and now < self._drop_until:
             return False
+        if self._drop_ignore_until and now < self._drop_ignore_until:
+            return False                    # just confirmed "no window open"
         if recent and max(recent) - temp >= float(self.settings["drop_detect_delta"]):
             self._drop_until = now + timedelta(minutes=float(self.settings["drop_pause_minutes"]))
             self._temp_hist.clear()
@@ -707,9 +734,9 @@ class RoomController:
         if not c or c.get("date") != today:
             if c:
                 hist = self.manager.store.runtime.setdefault("history", {}).setdefault(self.area_id, [])
-                hist.append({k: c[k] for k in ("date", "heating", "window")})
+                hist.append({k: c.get(k, 0) for k in ("date", "heating", "window", "over")})
                 del hist[:-21]
-            c = {"date": today, "heating": 0, "window": 0}
+            c = {"date": today, "heating": 0, "window": 0, "over": 0}
             all_c[self.area_id] = c
         return c
 
@@ -789,6 +816,52 @@ class RoomController:
             b["n"] += 1
             _LOGGER.debug("%s learned heat rate %.2f °C/h", self.area_id, rate)
 
+    # ---- after-heating ("Nachlauf") learning
+    def _overshoot_status(self) -> dict:
+        lead, learned = learned_lead(self.overshoot_data())
+        data = self.overshoot_data() or {}
+        over7 = sum(day.get("over", 0) for day in self.last_days(7))
+        return {"enabled": bool(self.settings.get("overshoot_protect", True) and self.cfg.get("overshoot_protect", True)),
+                "lead": lead, "learned": learned, "cycles": data.get("n", 0), "last": data.get("last"),
+                "braking": self._brake, "over_minutes_7d": over7}
+
+    def _brake_eligible(self) -> bool:
+        d = self.decision
+        if not self.settings.get("overshoot_protect", True) or not self.cfg.get("overshoot_protect", True):
+            return False
+        if not d or not d.control or d.hvac != "heat" or d.temp is None:
+            return False
+        if d.reason in ("exercise", "window", "room_off", "season_off", "disabled"):
+            return False
+        ov = self.override
+        return not (ov and ov.get("boost"))
+
+    def overshoot_data(self) -> dict | None:
+        return self.manager.store.runtime.get("overshoot", {}).get(self.area_id)
+
+    def _brake_wanted(self) -> bool:
+        cur = self.current_temperature
+        if cur is None or not self._brake_eligible():
+            return False
+        if cur >= self.decision.temp + 1.0:
+            return False        # far too warm anyway (e.g. lowered while away): the thermostat is closed
+        lead, _ = learned_lead(self.overshoot_data())
+        return brake_wanted(cur, self.decision.temp, lead, self._brake)
+
+    def _observe_overshoot(self, now: datetime) -> None:
+        cur = self.current_temperature
+        d = self.decision
+        if cur is None or not self._brake_eligible() or self.window_open:
+            self._cycle = None
+            return
+        closed_now = self._brake or cur >= d.temp
+        self._cycle, rise = observe(self._cycle, now, cur, d.temp, closed_now)
+        if rise is not None:
+            all_d = self.manager.store.runtime.setdefault("overshoot", {})
+            all_d[self.area_id] = update_lead(all_d.get(self.area_id), rise)
+            self.manager.store.async_delay_save_runtime()
+            _LOGGER.debug("%s: after-heating %.2f K, lead now %.2f", self.area_id, rise, all_d[self.area_id]["lead"])
+
     # ---- humidity / ventilation
     @property
     def co2(self) -> float | None:
@@ -849,6 +922,12 @@ class RoomController:
         if therm.get("schedule") and decision.reason in ("schedule", "night"):
             own = scheduled_state(therm["schedule"], self.cfg.get("night_setback"), now, self.manager.day_remap)
             decision = Decision(decision.control, decision.hvac, own.temp, decision.reason, own.next_change)
+        if hvac != "off" and decision.temp is not None and self._brake and self.current_temperature is not None:
+            # almost warm: close the valve now, the radiator keeps heating for a while
+            decision = Decision(decision.control, decision.hvac,
+                                brake_setpoint(self.current_temperature, decision.temp,
+                                               low=float(self.settings["frost_temp"])),
+                                decision.reason, decision.until)
         if hvac != "off" and decision.temp is not None:
             lo = float(state.attributes.get("min_temp", 4))
             hi = float(state.attributes.get("max_temp", 35))
@@ -1122,6 +1201,7 @@ class RoomController:
             "preheat_minutes": d.preheat_minutes if d else None,
             "heat_rate": self.heat_rate()[0],
             "heat_rate_learned": self.heat_rate()[1],
+            "overshoot": self._overshoot_status(),
             "humidity_word": comfort_word(self.current_humidity),
             "humidity_max": float(self.cfg.get("humidity_max") or self.settings["humidity_max"]),
             "absolute_humidity": (

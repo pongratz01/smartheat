@@ -889,3 +889,76 @@ async def test_no_false_manual_and_stable_presence(hass, setup, freezer):
     assert room.override is None
     log = mgr.house_status()["presence_log"]
     assert [e["state"] for e in log][-2:] == ["away", "home"]
+
+
+async def test_overshoot_brake_drop_dismiss_max_temp(hass, setup, freezer):
+    """WC on 21.5 °C reached 22 °C: learn the after-heating and close earlier."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    reg = er.async_get(hass)
+    t = reg.async_get_or_create("sensor", "test", "wc_temp", suggested_object_id="wc_raumtemp")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.wc_raumtemp", "20.0", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    flat = {d: [{"start": "00:00", "temp": 21.5}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 60, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "window_drop_detect": True,
+        "night_setback": {"enabled": False}}})
+    assert (await client.receive_json())["success"]
+    room = mgr.rooms[area.id]
+
+    def room_temp(t):
+        hass.states.async_set("sensor.wc_raumtemp", str(t), {"device_class": "temperature", "unit_of_measurement": "°C"})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    sent = lambda: hass.states.get("climate.bad_trv").attributes["temperature"]  # noqa: E731
+    # first cycle: default lead 0.2 -> closes at 21.3, the room still climbs to 22.0
+    for t in (20.5, 20.9, 21.2):
+        room_temp(t)
+        await tick(5)
+    assert sent() == 21.5 and not room.status()["overshoot"]["braking"]
+    room_temp(21.3)
+    await tick()
+    assert room.status()["overshoot"]["braking"] and sent() == 20.0       # valve closed early
+    assert mgr.house_status() is not None
+    for t in (21.5, 21.8, 22.0, 22.0, 21.9, 21.6, 21.3):
+        room_temp(t)
+        await tick(10)
+    # cooled down -> valve opens again at the normal target, the cycle is learned
+    room_temp(20.5)
+    await tick()
+    assert not room.status()["overshoot"]["braking"] and sent() == 21.5
+    ov = room.status()["overshoot"]
+    assert ov["cycles"] == 1 and abs(ov["lead"] - 0.7) < 0.01, ov
+    assert ov["over_minutes_7d"] >= 10
+    # next time it closes 0.7 °C before the target already
+    room_temp(20.8)
+    await tick()
+    assert room.status()["overshoot"]["braking"]
+
+    # per room switched off -> plain target
+    from custom_components.smartheat.websocket import _clean_room
+    cfg = _clean_room(hass, area.id, dict(room.cfg, overshoot_protect=False, max_temp=21.0))
+    room = await mgr.async_save_room(area.id, cfg, push_schedule=False)
+    await tick()
+    assert not room.status()["overshoot"]["braking"]
+    # maximum temperature caps manual changes and boost
+    await room.async_boost(25, 30)
+    assert room.decision.temp == 21.0 and sent() == 21.0
+
+    # "Fenster offen?" by temperature drop -> confirm "no window" and keep heating
+    await room.async_clear_override()
+    room_temp(21.0)
+    await tick(3)
+    room_temp(19.0)
+    await tick()
+    assert room.drop_active() and room.decision.reason == "window"
+    await room.async_dismiss_drop()
+    assert not room.drop_active() and room.decision.reason != "window"
+    room_temp(17.0)                                   # falls again within 2 h: no new pause
+    await tick()
+    assert not room.drop_active()

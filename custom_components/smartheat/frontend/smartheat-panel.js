@@ -425,6 +425,7 @@ class SmartHeatPanel extends HTMLElement {
       case "preheat": return { ico: "rise", cls: "heat", say: `Heizt schon vor auf ${deg(s.target)}`, sub: `Damit es ${dayWord(s.until)}um ${hhmm(s.until)} Uhr warm ist` };
       case "night": return { ico: "moon", cls: "cool", say: `Nachtruhe bei ${deg(s.target)}`, sub: nextTxt };
       default:
+        if (s.overshoot && s.overshoot.braking && s.current_temperature != null && s.current_temperature < s.target) return { ico: "leaf", cls: "ok", say: `Fast warm – Ventil schon zu`, sub: `Der Heizkörper heizt noch nach und bringt den Raum auf ${deg(s.target)}` };
         if (s.heating && !reached) return { ico: "flame", cls: "heat", say: `Heizt auf ${deg(s.target)}`, sub: nextTxt };
         return { ico: "leaf", cls: "ok", say: reached ? `Angenehm – ${deg(s.target)} gewünscht` : `Ziel ${deg(s.target)}`, sub: nextTxt };
     }
@@ -622,7 +623,7 @@ class SmartHeatPanel extends HTMLElement {
         ${canAdjust ? `<button class="round" data-act="ov" data-room="${esc(id)}" data-d="-0.5" title="Kühler">${icon("minus")}</button>
         <button class="round" data-act="ov" data-room="${esc(id)}" data-d="0.5" title="Wärmer">${icon("plus")}</button>` : ""}
         <span style="flex:1"></span>
-        ${s && s.override ? `<button class="pill" data-act="ovclear" data-room="${esc(id)}">Zurück zum Plan</button>` : canAdjust ? `<button class="pill" data-act="boost" data-room="${esc(id)}" title="${num(this.config.settings.boost_temp)} °C für ${this.config.settings.boost_minutes} Minuten">${icon("flame", 15)} Boost</button>` : ""}
+        ${s && s.window_by_drop && !s.window_open ? `<button class="pill" data-act="nodrop" data-room="${esc(id)}" title="Pause beenden – für 2 Stunden nicht mehr nachfragen">Kein Fenster offen</button>` : s && s.override ? `<button class="pill" data-act="ovclear" data-room="${esc(id)}">Zurück zum Plan</button>` : canAdjust ? `<button class="pill" data-act="boost" data-room="${esc(id)}" title="${num(this.config.settings.boost_temp)} °C für ${this.config.settings.boost_minutes} Minuten">${icon("flame", 15)} Boost</button>` : ""}
       </div></div>`;
   }
 
@@ -651,6 +652,7 @@ class SmartHeatPanel extends HTMLElement {
         <div class="say state-ico ${sen.cls}">${icon(sen.ico, 20)}<span>${esc(sen.say)}</span></div>
         <div class="sub">${esc(sen.sub)}</div>
         ${s.current_humidity != null ? `<div class="hum" style="margin-top:6px">${icon("drop", 15)} ${Math.round(s.current_humidity)} % Luftfeuchtigkeit · ${esc(s.humidity_word || "")}</div>` : ""}
+        ${s.window_by_drop && !s.window_open ? `<div class="room-foot" style="margin-top:10px"><button class="pill" data-act="nodrop" data-room="${esc(this.st.room)}">Kein Fenster offen – weiterheizen</button></div>` : ""}
         ${s.reason !== "window" && s.enabled && s.mode !== "off" ? `<div class="room-foot" style="margin-top:10px">
           <button class="round" data-act="ov" data-room="${esc(this.st.room)}" data-d="-0.5" title="Kühler">${icon("minus")}</button>
           <button class="round" data-act="ov" data-room="${esc(this.st.room)}" data-d="0.5" title="Wärmer">${icon("plus")}</button>
@@ -850,6 +852,13 @@ class SmartHeatPanel extends HTMLElement {
       ${pick("humidity_sensors", "humidity", "Luftfeuchtigkeit messen mit", "Für Lüftungsempfehlung und Schimmelwarnung.")}
       ${pick("co2_sensors", "co2", "Luftqualität (CO₂) messen mit", `Ab ${this.config.settings.co2_max} ppm empfiehlt SmartHeat zu lüften.`)}
       ${this._acCard()}
+      <div class="card"><span class="h2">Nicht zu warm werden</span>
+        <div class="rows" style="margin-top:12px">
+          <span class="lbl">Ventil früher schließen<small>SmartHeat lernt, wie stark der Heizkörper nach dem Schließen noch nachheizt, und schließt das Ventil entsprechend früher. So bleibt es beim eingestellten Wert statt darüber.${this.config.settings.overshoot_protect ? "" : " (In den Einstellungen für alle Räume ausgeschaltet.)"}</small></span>
+          <label class="switch"><input type="checkbox" data-act="rbool" data-k="overshoot_protect" ${d.overshoot_protect !== false ? "checked" : ""}><span></span></label>
+          <span class="lbl">Höchstens<small>Gilt auch für Boost, Drehen am Thermostat und Sonnenstrom – z. B. gegen Kinderhände am Thermostat. Leer = keine Grenze.</small></span>
+          <span><input type="number" min="10" max="30" step="0.5" value="${d.max_temp ?? ""}" placeholder="–" data-act="rset" data-k="max_temp"> °C</span>
+        </div></div>
       <div class="card"><label class="tg" style="justify-content:space-between;width:100%"><span><span class="h2">Sonnenseite</span><br><span class="hint">Liegt der Raum nach Süden? An sonnigen Tagen heizt er zwischen 10 und 16 Uhr ${num(this.config.settings.sun_reduce)} °C weniger – die Sonne hilft mit.${this.config.settings.sun_enabled ? "" : " (Unter Einstellungen → Außentemperatur einschalten.)"}</span></span>
         <span class="switch"><input type="checkbox" data-act="rbool" data-k="sunny" ${d.sunny ? "checked" : ""}><span></span></span></label></div>
       ${this.isAdmin && this.config.rooms[this.st.room] ? `<div class="card"><span class="h2">Raum entfernen</span><p class="hint">SmartHeat regelt diesen Raum dann nicht mehr. Die Thermostate bleiben wie sie sind.</p><button class="btn danger" data-act="delroom">Raum aus SmartHeat entfernen</button></div>` : ""}
@@ -990,7 +999,10 @@ class SmartHeatPanel extends HTMLElement {
     const s = this.rs(this.st.room); if (!s) return "";
     return `<div class="card"><span class="h2">Wie schnell wird es warm?</span>
       <p>${s.heat_rate_learned ? `Dieser Raum wird etwa <b>${num(s.heat_rate)} °C pro Stunde</b> wärmer.` : `SmartHeat lernt noch, wie schnell dieser Raum warm wird. Bis dahin rechnet es mit ${num(s.heat_rate)} °C pro Stunde.`}</p>
-      <p class="hint">Damit startet die Heizung vor jeder wärmeren Heizzeit so früh, dass die Temperatur pünktlich erreicht ist${this.config.settings.preheat_enabled ? "" : " (Vorheizen ist in den Einstellungen ausgeschaltet)"}.</p></div>`;
+      <p class="hint">Damit startet die Heizung vor jeder wärmeren Heizzeit so früh, dass die Temperatur pünktlich erreicht ist${this.config.settings.preheat_enabled ? "" : " (Vorheizen ist in den Einstellungen ausgeschaltet)"}.</p>
+      ${s.overshoot ? `<div class="section">Nachheizen des Heizkörpers</div>
+      <p>${!s.overshoot.enabled ? "Ausgeschaltet – das Thermostat regelt selbst bis zum Ziel." : s.overshoot.cycles ? `Nach dem Schließen wird der Raum noch etwa <b>${num(s.overshoot.lead)} °C</b> wärmer (gelernt aus ${s.overshoot.cycles} Heizvorgang${s.overshoot.cycles === 1 ? "" : "en"}${s.overshoot.last != null ? `, zuletzt ${num(s.overshoot.last)} °C` : ""}). SmartHeat schließt das Ventil deshalb ${num(s.overshoot.lead)} °C vor dem Ziel.` : `SmartHeat lernt noch, wie stark der Heizkörper nachheizt. Bis dahin schließt es das Ventil ${num(s.overshoot.lead)} °C vor dem Ziel.`}</p>
+      <p class="hint">Mehr als 0,5 °C zu warm in den letzten 7 Tagen: ${minutesText(s.overshoot.over_minutes_7d)}.</p>` : ""}</div>`;
   }
   _houseStats() {
     const rooms = Object.keys(this.config.rooms);
@@ -1015,6 +1027,9 @@ class SmartHeatPanel extends HTMLElement {
       <div class="card"><span class="h2">Alle Räume im Überblick</span>
         <table class="data"><tr><th>Raum</th><th class="r">Ø Temperatur</th><th class="r">Heizdauer</th><th class="r">Fenster offen</th></tr>
         ${rooms.map((a, i) => `<tr><td>${esc(this.area(a).name)}</td><td class="r">${deg(avg[i].v)}</td><td class="r">${minutesText(per[i].mins.reduce((x, b) => x + b.value, 0))}</td><td class="r">${minutesText(win[i].v)}</td></tr>`).join("")}</table></div>
+      <div class="card"><span class="h2">Nicht zu warm</span><p class="sub">Was jeder Raum über das Nachheizen seines Heizkörpers gelernt hat – letzte 7 Tage</p>
+        <table class="data"><tr><th>Raum</th><th class="r">Nachheizen</th><th class="r">Ventil schließt</th><th class="r">&gt; 0,5 °C zu warm</th></tr>
+        ${rooms.map((a) => { const o = (this.rs(a) || {}).overshoot; if (!o) return ""; return `<tr><td>${esc(this.area(a).name)}</td><td class="r">${o.cycles ? "+" + num(o.lead) + " °C" : "lernt noch"}</td><td class="r">${o.enabled ? num(o.lead) + " °C vor dem Ziel" : "aus"}</td><td class="r">${minutesText(o.over_minutes_7d)}</td></tr>`; }).join("")}</table></div>
     </div>`;
   }
   _bindCharts(root) {
@@ -1074,6 +1089,7 @@ class SmartHeatPanel extends HTMLElement {
         ${s.manual_override === "duration" ? n("manual_override_minutes", "Dauer", "", "Minuten", 'min="15" step="15"') : ""}
         ${n("window_open_delay", "Fenster offen: Pause nach", "Gilt für alle Räume, die nichts anderes eingestellt haben", "Minuten", 'step="0.5" min="0"')}
         ${n("window_close_delay", "Fenster zu: wieder heizen nach", "", "Minuten", 'step="0.5" min="0"')}
+        ${sw("overshoot_protect", "Ventile früher schließen (lernend)", "Gegen Überheizen: Jeder Raum lernt, wie stark sein Heizkörper nachheizt. Pro Raum abschaltbar.")}
         ${sw("rain_warning", "Warnen, wenn es bei offenem Fenster regnet", "Mit dem Wetterdienst: Nachricht „Fenster offen – es regnet“ (auch außerhalb der Heizsaison). Unter Benachrichtigungen das Ereignis auswählen.")}
       </div></div>
 
@@ -1464,12 +1480,13 @@ class SmartHeatPanel extends HTMLElement {
         ${s.return_enabled ? n("return_near_km", "Spätestens heizen ab", "Entfernung, ab der auf jeden Fall geheizt wird", "km", 'min="0.5" max="50" step="0.5"') : ""}` : ""}
       </div>
       ${s.presence_enabled && h.presence ? `<p class="hint" style="margin-top:12px">Gerade: ${h.presence === "home" ? "jemand ist zu Hause" : h.presence === "away" ? "niemand zu Hause – Heizung abgesenkt" : `${esc(h.returning ? h.returning.name : "")} ist auf dem Heimweg`}.</p>` : ""}
-      ${s.presence_enabled && (h.presence_log || []).length ? `<div class="section">Verlauf</div>
+      ${s.presence_enabled ? `<div class="section">Verlauf</div>
         <p class="hint" style="margin-top:0">So hat SmartHeat eure Anwesenheit zuletzt erkannt. Ist jemand mit dem Handy zu Hause, zählt er als da – auch wenn die Ortung kurz „unterwegs“ meldet.</p>
-        <div class="plog">${h.presence_log.slice().reverse().map((e) => {
+        ${(h.presence_log || []).length ? "" : `<p class="sub">Noch keine Einträge – sobald alle weg sind oder jemand heimkommt, steht es hier.</p>`}
+        <div class="plog">${(h.presence_log || []).slice().reverse().map((e) => {
           const d = new Date(e.t);
           const when = d.toLocaleString("de-DE", { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
-          const what = { home: "Jemand zu Hause", away: "Niemand zu Hause – abgesenkt", returning: "Heimweg erkannt – heizt vor" }[e.state] || e.state;
+          const what = { home: "Jemand zu Hause", away: "Niemand zu Hause – abgesenkt", returning: "Heimweg erkannt – heizt vor", away_wait: "Niemand zu Hause – wartet noch" }[e.state] || e.state;
           return `<div><span class="sub">${when}</span><span class="${e.state === "away" ? "warnc" : ""}">${what}</span><span class="sub">${esc(e.detail || "")}</span></div>`;
         }).join("")}</div>` : ""}
     </div>`;
@@ -1588,6 +1605,7 @@ class SmartHeatPanel extends HTMLElement {
         case "copyroom": { const src = this.config.rooms[el.value]; if (!src) break;
           if (!confirm(`Heizzeiten und Nachtruhe von „${this.area(el.value).name}“ übernehmen? Die bisherigen Zeiten dieses Raums werden ersetzt.`)) { el.value = ""; break; }
           this.change((x) => { x.schedule = clone(src.schedule); x.night_setback = clone(src.night_setback); }); this.toast("Übernommen – jetzt speichern."); break; }
+        case "nodrop": this.status.rooms[el.dataset.room] = await this.ws("smartheat/dismiss_drop", { area_id: el.dataset.room }); this.toast("Alles klar – es wird weitergeheizt. 2 Stunden lang fragt SmartHeat hier nicht mehr nach."); this._live(); break;
         case "ovclear": this.status.rooms[el.dataset.room] = await this.ws("smartheat/override", { area_id: el.dataset.room, clear: true }); this._live(); break;
         case "enabled": this.change((x) => { x.enabled = el.checked; }); break;
         case "roomon": this.change((x) => { x.mode = el.checked ? "auto" : "off"; }); break;

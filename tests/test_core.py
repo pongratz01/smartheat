@@ -255,3 +255,32 @@ def test_outlook_and_season_advice():
     hourly = [{"datetime": f"2026-11-29T{h:02d}:00:00", "temperature": h / 2} for h in range(24)]
     agg = aggregate_hourly(hourly + [{"datetime": "2026-11-30T00:00:00", "temperature": 1}])
     assert len(agg) == 1 and agg[0]["temperature"] == 11.5 and agg[0]["templow"] == 0
+
+
+def test_overshoot_learning():
+    from datetime import datetime, timedelta
+    from custom_components.smartheat.overshoot import (
+        brake_setpoint, brake_wanted, learned_lead, observe, update_lead)
+    assert learned_lead(None) == (0.2, False)
+    t0 = datetime(2026, 11, 29, 6, 0)
+    cyc, rise = observe(None, t0, 20.9, 21.5, False)
+    assert cyc is None and rise is None
+    cyc, _ = observe(None, t0, 21.5, 21.5, True)               # target reached, valve closes
+    temps = [21.6, 21.8, 22.0, 22.0, 21.9, 21.7]
+    for i, t in enumerate(temps):
+        cyc, rise = observe(cyc, t0 + timedelta(minutes=10 * (i + 1)), t, 21.5, False)
+    cyc, rise = observe(cyc, t0 + timedelta(minutes=95), 21.6, 21.5, False)
+    assert cyc is None and abs(rise - 0.5) < 1e-9
+    d = update_lead(None, rise)
+    assert learned_lead(d) == (0.5, False)
+    d = update_lead(d, 0.3)
+    assert learned_lead(d) == (0.44, True)
+    # brake with hysteresis
+    assert not brake_wanted(20.9, 21.5, 0.5, False)
+    assert brake_wanted(21.0, 21.5, 0.5, False)
+    assert brake_wanted(20.7, 21.5, 0.5, True)
+    assert not brake_wanted(20.6, 21.5, 0.5, True)
+    assert brake_setpoint(21.0, 21.5) == 20.0
+    # plan changed -> cycle dropped
+    cyc, _ = observe(None, t0, 21.5, 21.5, True)
+    assert observe(cyc, t0 + timedelta(minutes=5), 21.6, 19.0, False) == (None, None)

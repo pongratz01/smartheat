@@ -117,6 +117,10 @@ class SmartHeatManager:
             # sleeping phone, GPS hop): still at home
             if d is not None and at_home_by_gps(d, acc, radius):
                 at_home.append(st.name)
+        if not self.store.runtime.get("presence_log"):
+            # first run: note where things stand so the history is never empty
+            self._log_presence(now, "home" if (not states or at_home) else "away_wait",
+                               ", ".join(at_home) if at_home else "niemand zu Hause")
         if not states or at_home:
             if prev != "home":
                 self._log_presence(now, "home", ", ".join(at_home) or "–")

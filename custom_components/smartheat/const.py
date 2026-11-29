@@ -122,6 +122,8 @@ DEFAULT_SETTINGS = {
     "profiles": ["Normal"],
     "active_profile": "Normal",
     "profile_entity": "",          # input_select whose option names the profile
+    # close valves early so rooms do not overshoot (learned per room)
+    "overshoot_protect": True,
     # weather outlook
     "rain_warning": True,          # open window while it rains/snows -> push
     "season_hint": True,           # suggest switching the heating season helper

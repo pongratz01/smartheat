@@ -26,7 +26,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_config, ws_candidates, ws_status, ws_subscribe, ws_save_room, ws_delete_room,
         ws_save_settings, ws_override, ws_preview_device, ws_push_device, ws_device_entities,
         ws_notify_test, ws_exercise, ws_health, ws_report_preview, ws_notify_info,
-        ws_suggestions, ws_suggestion_apply, ws_export, ws_import,
+        ws_suggestions, ws_suggestion_apply, ws_export, ws_import, ws_dismiss_drop,
     ):
         websocket_api.async_register_command(hass, cmd)
 
@@ -134,6 +134,8 @@ def _clean_room(hass, area_id: str, room: dict) -> dict:
         if name and name != "Normal" and isinstance(sched, dict)
     }
     cfg["window_drop_detect"] = bool(cfg.get("window_drop_detect", False))
+    cfg["overshoot_protect"] = bool(cfg.get("overshoot_protect", True))
+    cfg["max_temp"] = min(30.0, max(10.0, float(cfg["max_temp"]))) if cfg.get("max_temp") not in (None, "") else None
     if cfg.get("humidity_max") not in (None, ""):
         cfg["humidity_max"] = float(cfg["humidity_max"])
     else:
@@ -229,6 +231,20 @@ async def ws_save_settings(hass, connection, msg):
         clean.pop("manual_override")
     await _mgr(hass).async_save_settings(clean)
     connection.send_result(msg["id"], _mgr(hass).store.settings)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "smartheat/dismiss_drop",
+    vol.Required("area_id"): str,
+})
+@websocket_api.async_response
+async def ws_dismiss_drop(hass, connection, msg):
+    room = _mgr(hass).rooms.get(msg["area_id"])
+    if room is None:
+        connection.send_error(msg["id"], "not_found", "Raum nicht eingerichtet")
+        return
+    await room.async_dismiss_drop()
+    connection.send_result(msg["id"], room.status())
 
 
 @websocket_api.websocket_command({

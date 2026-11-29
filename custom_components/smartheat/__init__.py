@@ -26,6 +26,7 @@ from .const import (
 )
 from .house_energy import EnergyTracker, PvController, StorageMonitor
 from .notify import Notifier
+from .links import normalize_links, target_conflicts, window_group
 from .outlook import WET, aggregate_hourly, daily_outlook, season_advice
 from .presence import at_home_by_gps, ReturnEstimate, Track, distance_km, estimate_return
 from .room import RoomController
@@ -170,6 +171,33 @@ class SmartHeatManager:
             if self.returning:
                 data.update(name=self.returning.name, eta=self.returning.eta_minutes)
             self.async_fire_event(self.presence, None, **data)
+
+    # ------------------------------------------------------- connected rooms
+    @property
+    def links(self) -> list[dict]:
+        return normalize_links(self.store.settings.get("room_links"), set(self.rooms))
+
+    def linked_window_open(self, area_id: str) -> str | None:
+        """Area id of an openly connected room with an open window/door, else None."""
+        for other in sorted(window_group(area_id, self.links)):
+            room = self.rooms.get(other)
+            if room and room.window_open:
+                return other
+        return None
+
+    async def async_evaluate_linked(self, area_id: str) -> None:
+        for other in window_group(area_id, self.links):
+            room = self.rooms.get(other)
+            if room:
+                await room.async_evaluate()
+
+    def link_conflicts(self) -> list[dict]:
+        targets = {}
+        for area_id, room in self.rooms.items():
+            d = room.decision
+            if d and d.control and d.hvac == "heat" and d.reason in ("schedule", "night", "preheat"):
+                targets[area_id] = d.temp
+        return target_conflicts(self.links, targets)
 
     # ------------------------------------------------------------ tado cloud
     def _tado_day(self) -> dict:
@@ -662,6 +690,8 @@ class SmartHeatManager:
             "sunny_today": sorted(self.sunny_hours),
             "outlook": self.outlook,
             "tado": self.tado_status(),
+            "links": self.links,
+            "link_conflicts": self.link_conflicts(),
             "season_advice": self.season_advice(),
             "raining": self.raining(),
             "rain_rooms": list(self.store.runtime.get("rain_warned", [])),

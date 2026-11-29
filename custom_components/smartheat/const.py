@@ -129,6 +129,8 @@ DEFAULT_SETTINGS = {
     "profiles": ["Normal"],
     "active_profile": "Normal",
     "profile_entity": "",          # input_select whose option names the profile
+    # rooms that influence each other: [{"a", "b", "kind": open|stairs, "share_windows"}]
+    "room_links": [],
     # close valves early so rooms do not overshoot (learned per room)
     "overshoot_protect": True,
     # weather outlook

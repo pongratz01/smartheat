@@ -72,6 +72,7 @@ def default_room(area_id: str) -> dict:
         "profiles": {},                # profile name -> schedule (Normal = "schedule")
         "overshoot_protect": True,     # close the valve early (learned after-heating)
         "max_temp": None,              # never warmer than this (manual, boost, sun …)
+        "base_heat": False,            # uncontrolled heat (e.g. floor heating running 24 h)
     }
 
 
@@ -120,6 +121,8 @@ class RoomController:
         self._inferred: dict[str, bool] = {}
         self._window_long_sent = False
         self._no_manual_until: datetime | None = None
+        self.window_from: str | None = None    # area whose open window pauses this room
+        self._idle_since: datetime | None = None
         self._brake = False                 # valve closed early (learned after-heating)
         self._cycle = None                  # overshoot observation
         self._offline_since: dict[str, datetime] = {}
@@ -281,6 +284,7 @@ class RoomController:
             self.window_open = raw
             self.window_open_since = dt_util.now() if raw else None
             self.hass.async_create_task(self.async_evaluate())
+            self.hass.async_create_task(self.manager.async_evaluate_linked(self.area_id))
             self.manager.async_fire_event(
                 "window_open" if raw else "window_closed", self.area_id
             )
@@ -421,6 +425,8 @@ class RoomController:
         now = dt_util.now()
         cfg = self.cfg
         self.scheduled = scheduled_state(self.schedule, cfg.get("night_setback"), now, self.manager.day_remap)
+        # a window/door open in an openly connected room (e.g. the front door in the hall)
+        self.window_from = None if self.window_open else self.manager.linked_window_open(self.area_id)
         ov = self.override
         ov_temp = ov_until = None
         if ov:
@@ -432,7 +438,8 @@ class RoomController:
         inputs = RoomInputs(
             enabled=cfg.get("enabled", True),
             room_mode=cfg.get("mode", "auto"),
-            window_open=(self.window_open or self.drop_active(now)) and self.manager.season_active(),
+            window_open=(self.window_open or self.drop_active(now) or bool(self.window_from))
+            and self.manager.season_active(),
             window_action=cfg.get("window_action", "off"),
             frost_temp=float(self.settings["frost_temp"]),
             scheduled=self.scheduled,
@@ -478,6 +485,7 @@ class RoomController:
         now = dt_util.now()
         await self.async_evaluate()
         self._observe_overshoot(now)
+        self._learn_base_heat(now)
         counters = self._counters(now)
         if self.status_heating():
             counters["heating"] += 1
@@ -821,6 +829,45 @@ class RoomController:
             b["rate"] = round(rate if b["n"] == 0 else 0.7 * b["rate"] + 0.3 * rate, 2)
             b["n"] += 1
             _LOGGER.debug("%s learned heat rate %.2f °C/h", self.area_id, rate)
+
+    # ---- uncontrolled base heat (floor heating that always runs)
+    def _learn_base_heat(self, now: datetime) -> None:
+        """Temperature the room keeps on its own while the radiator is closed."""
+        cur = self.current_temperature
+        quiet = (cur is not None and not self.status_heating() and not self._window_raw_open
+                 and not self.window_open and not self.window_from and self.manager.season_active())
+        if not self.cfg.get("base_heat") or not quiet:
+            self._idle_since = None
+            return
+        self._idle_since = self._idle_since or now
+        if now - self._idle_since < timedelta(minutes=60):
+            return                          # radiator still warm from the last heating
+        all_b = self.manager.store.runtime.setdefault("base_heat", {})
+        b = all_b.get(self.area_id)
+        if not b:
+            all_b[self.area_id] = {"temp": round(cur, 2), "n": 1}
+        else:
+            b["temp"] = round(b["temp"] + (cur - b["temp"]) / 240, 3)   # ~ 4 h memory
+            b["n"] = b["n"] + 1
+        self.manager.store.async_delay_save_runtime()
+
+    def _base_heat_status(self) -> dict | None:
+        if not self.cfg.get("base_heat"):
+            return None
+        b = self.manager.store.runtime.get("base_heat", {}).get(self.area_id) or {}
+        temp = b.get("temp")
+        learned = b.get("n", 0) >= 180
+        below = []
+        if learned and temp is not None:
+            seen = set()
+            for day, items in (self.schedule or {}).items():
+                for it in items or []:
+                    t = float(it.get("temp", 99))
+                    if t < temp - 0.5 and t not in seen:
+                        seen.add(t)
+                        below.append(t)
+        return {"temp": round(temp, 1) if temp is not None else None, "learned": learned,
+                "minutes": b.get("n", 0), "useless_temps": sorted(below)}
 
     # ---- after-heating ("Nachlauf") learning
     def _overshoot_status(self) -> dict:
@@ -1243,6 +1290,8 @@ class RoomController:
             ),
             "window_raw_open_since": self._raw_open_since.isoformat() if self._raw_open_since else None,
             "window_by_drop": self.drop_active(),
+            "window_from": self.window_from,
+            "base_heat": self._base_heat_status(),
             "health": [i.as_dict() for i in self.health.values()],
             "no_heat": self.no_heat,
             "co2": self.co2,

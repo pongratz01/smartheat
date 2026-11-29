@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.13.0
+- **Verbundene Räume:** Räume ohne Tür dazwischen (z. B. Vorraum – Küche – Wohnzimmer) oder über eine offene Stiege verbunden. Ist die Haustür oder ein Fenster offen, macht die Heizung auch in den offen verbundenen Räumen Pause. Unter Einstellungen → Räume.
+- Warnung, wenn offen verbundene Räume sehr unterschiedliche Temperaturen haben sollen – die Thermostate arbeiten sonst gegeneinander.
+- **Fußbodenheizung, die immer läuft:** SmartHeat lernt, wie warm der Raum allein dadurch bleibt, und zeigt Heizzeiten, die darunter liegen und nichts bewirken.
+
 ## 0.12.0
 - **Echte Versionsnummern:** Jede neue Version erscheint als Release auf GitHub – HACS zeigt jetzt z. B. „v0.12.0“ statt einer Commit-Nummer, mit diesen Versionshinweisen.
 - **Tado für alle Generationen:** V1, V2, V3 und V3+ über die Tado-Cloud sowie lokal (V3/V3+ über HomeKit, tado X über Matter) werden erkannt.

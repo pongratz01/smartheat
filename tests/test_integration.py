@@ -997,3 +997,47 @@ async def test_tado_cloud_budget_and_schedule_fallback(hass, setup, freezer):
     # with Auto-Assist the limit is generous
     await mgr.async_save_settings({"tado_auto_assist": True})
     assert mgr.tado_budget() == 2000 and mgr.tado_budget_allows(False, 1)
+
+
+async def test_linked_rooms_and_base_heat(hass, setup, freezer):
+    """Hall (front door) open to the bathroom here; bathroom with floor heating."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    hall = ar.async_get(hass).async_create("Vorraum")
+    reg = er.async_get(hass)
+    door = reg.async_get_or_create("binary_sensor", "test", "door1", suggested_object_id="haustuer")
+    reg.async_update_entity(door.entity_id, area_id=hall.id)
+    hass.states.async_set("binary_sensor.haustuer", "off", {"device_class": "door"})
+    t = reg.async_get_or_create("sensor", "test", "bad_t", suggested_object_id="bad_raum")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.bad_raum", "21.0", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    flat = {d: [{"start": "00:00", "temp": 19.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "base_heat": True,
+        "night_setback": {"enabled": False}}), push_schedule=False)
+    await mgr.async_save_room(hall.id, _clean_room(hass, hall.id, {"thermostats": [], "schedule": flat}), push_schedule=False)
+    await mgr.async_save_settings({"room_links": [{"a": hall.id, "b": area.id, "kind": "open"}], "window_open_delay": 1})
+    assert mgr.house_status()["links"][0]["share_windows"]
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # front door open in the hall -> after the delay the bathroom pauses too
+    hass.states.async_set("binary_sensor.haustuer", "on", {"device_class": "door"})
+    await hass.async_block_till_done()
+    await tick(2)
+    assert room.decision.reason == "window" and room.status()["window_from"] == hall.id
+    assert hass.states.get("climate.bad_trv").state == "off"
+    hass.states.async_set("binary_sensor.haustuer", "off", {"device_class": "door"})
+    await hass.async_block_till_done()
+    await tick(3)
+    assert room.decision.reason != "window" and room.status()["window_from"] is None
+
+    # floor heating keeps 21 °C although the plan says 19 °C: learned, plan temps below are flagged
+    await tick(60 + 180)
+    bh = room.status()["base_heat"]
+    assert bh["learned"] and abs(bh["temp"] - 21.0) < 0.05 and bh["useless_temps"] == [19.0]

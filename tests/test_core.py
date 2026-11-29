@@ -297,3 +297,20 @@ def test_version_consistent():
     ws = re.search(r'^VERSION = "(.+)"', (base / "websocket.py").read_text(), re.M).group(1)
     top = re.search(r"^## (\S+)", (base / "CHANGELOG.md").read_text(encoding="utf-8"), re.M).group(1)
     assert manifest == ws == top
+
+
+def test_room_links():
+    from custom_components.smartheat.links import normalize_links, target_conflicts, window_group
+    links = normalize_links([
+        {"a": "vorraum", "b": "kueche", "kind": "open"},
+        {"a": "kueche", "b": "wohnzimmer"},                       # open by default
+        {"a": "wohnzimmer", "b": "sohn", "kind": "stairs"},       # windows not shared by default
+        {"a": "kueche", "b": "vorraum"},                          # duplicate
+        {"a": "x", "b": "x"},
+    ])
+    assert len(links) == 3 and links[2]["share_windows"] is False
+    assert window_group("wohnzimmer", links) == {"vorraum", "kueche"}   # front door reaches the living room
+    assert window_group("sohn", links) == set()
+    c = target_conflicts(links, {"kueche": 22.0, "wohnzimmer": 20.0, "vorraum": 21.0, "sohn": 18})
+    assert c == [{"a": "kueche", "b": "wohnzimmer", "ta": 22.0, "tb": 20.0}]
+    assert normalize_links([{"a": "a", "b": "b"}], known={"a"}) == []

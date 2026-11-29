@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -136,6 +136,7 @@ def _clean_room(hass, area_id: str, room: dict) -> dict:
     }
     cfg["window_drop_detect"] = bool(cfg.get("window_drop_detect", False))
     cfg["overshoot_protect"] = bool(cfg.get("overshoot_protect", True))
+    cfg["base_heat"] = bool(cfg.get("base_heat", False))
     cfg["max_temp"] = min(30.0, max(10.0, float(cfg["max_temp"]))) if cfg.get("max_temp") not in (None, "") else None
     if cfg.get("humidity_max") not in (None, ""):
         cfg["humidity_max"] = float(cfg["humidity_max"])
@@ -220,6 +221,9 @@ async def ws_save_settings(hass, connection, msg):
             str(k): str(v) for k, v in dict(msg["settings"]["notify_person_map"]).items()
             if v in ("", "-") or str(v).startswith("person.")
         }
+    if "room_links" in clean:
+        from .links import normalize_links  # noqa: PLC0415
+        clean["room_links"] = normalize_links(clean["room_links"])
     if "presence_persons" in clean:
         clean["presence_persons"] = [p for p in clean["presence_persons"] if str(p).startswith("person.")]
     for key in ("vacation_start", "vacation_end"):

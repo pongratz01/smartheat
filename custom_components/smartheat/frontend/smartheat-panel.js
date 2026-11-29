@@ -412,7 +412,8 @@ class SmartHeatPanel extends HTMLElement {
     const nextTxt = s.until && s.next_temp != null ? `Ab ${until} ${deg(s.next_temp)}` : "";
     const reached = s.current_temperature != null && s.target != null && s.current_temperature >= s.target - 0.3;
     switch (s.reason) {
-      case "window": return s.window_by_drop && !s.window_open
+      case "window": if (s.window_from && !s.window_open) return { ico: "window", cls: "cool", say: `Fenster oder Tür im Raum ${this.area(s.window_from).name} offen`, sub: "Die Räume sind offen verbunden – die Heizung macht hier auch Pause" };
+        return s.window_by_drop && !s.window_open
         ? { ico: "window", cls: "cool", say: "Fenster offen? Die Temperatur fällt stark", sub: `Heizung pausiert bis ${hhmm(s.drop_until)} Uhr` }
         : { ico: "window", cls: "cool", say: "Fenster offen – die Heizung macht Pause", sub: s.window_open_since ? `Seit ${hhmm(s.window_open_since)} Uhr` : "" };
       case "room_off": return { ico: "power", cls: "", say: "Ausgeschaltet", sub: "Nur der Frostschutz ist aktiv" };
@@ -526,6 +527,33 @@ class SmartHeatPanel extends HTMLElement {
     </div>`;
   }
 
+  _linksSettings() {
+    const links = this.config.settings.room_links || [];
+    const rooms = Object.keys(this.config.rooms).sort((a, b) => this.area(a).name.localeCompare(this.area(b).name, "de"));
+    if (rooms.length < 2) return "";
+    const opt = (sel) => rooms.map((id) => `<option value="${esc(id)}" ${sel === id ? "selected" : ""}>${esc(this.area(id).name)}</option>`).join("");
+    const kindSel = (k, i) => `<select data-act="linkset" data-i="${i}" data-k="kind"><option value="open" ${k === "open" ? "selected" : ""}>offen, ohne Tür</option><option value="stairs" ${k === "stairs" ? "selected" : ""}>über eine offene Stiege</option></select>`;
+    const nl = this.st.newLink || {};
+    return `<div class="card"><span class="h2">Verbundene Räume</span>
+      <p class="hint">Räume ohne Tür dazwischen teilen sich die Luft. Ist dort ein Fenster oder die Haustür offen, macht SmartHeat auch in den verbundenen Räumen Pause – und warnt, wenn ihre Temperaturen weit auseinanderliegen, weil die Thermostate sonst gegeneinander arbeiten. Bei einer offenen Stiege steigt die Wärme nach oben – das obere Thermostat schließt dann von selbst; offene Fenster werden dort standardmäßig nicht geteilt.</p>
+      ${links.length ? `<table class="data"><tr><th>Raum</th><th>Raum</th><th>Verbindung</th><th>Fenster/Türen teilen</th><th></th></tr>
+        ${links.map((l, i) => `<tr><td>${esc(this.area(l.a).name)}</td><td>${esc(this.area(l.b).name)}</td><td>${kindSel(l.kind, i)}</td>
+          <td><label class="switch"><input type="checkbox" data-act="linkset" data-i="${i}" data-k="share_windows" ${l.share_windows ? "checked" : ""}><span></span></label></td>
+          <td class="r"><button class="btn ghost" data-act="linkdel" data-i="${i}">Entfernen</button></td></tr>`).join("")}</table>` : `<p class="sub">Noch keine Verbindungen.</p>`}
+      <div class="row-add" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">
+        <select data-act="linknew" data-k="a"><option value="">Raum wählen …</option>${opt(nl.a)}</select>
+        <span class="sub">ist verbunden mit</span>
+        <select data-act="linknew" data-k="b"><option value="">Raum wählen …</option>${opt(nl.b)}</select>
+        <select data-act="linknew" data-k="kind"><option value="open" ${nl.kind !== "stairs" ? "selected" : ""}>offen, ohne Tür</option><option value="stairs" ${nl.kind === "stairs" ? "selected" : ""}>über eine offene Stiege</option></select>
+        <button class="btn" data-act="linkadd" ${nl.a && nl.b && nl.a !== nl.b ? "" : "disabled"}>Hinzufügen</button>
+      </div></div>`;
+  }
+
+  async _saveLinks(links) {
+    this.config.settings = await this.ws("smartheat/settings/save", { settings: { room_links: links } });
+    this.render();
+  }
+
   _homeLive() {
     const h = this.status.house || {}; const ids = Object.keys(this.config.rooms);
     const chips = [];
@@ -606,6 +634,7 @@ class SmartHeatPanel extends HTMLElement {
     if (h.storage && h.storage.configured && h.storage.hot_water_low) notes.push(["warn", "drop", "Warmwasser wird knapp", `Oben im Speicher nur noch ${deg(h.storage.top)}.`, null]);
     if (h.storage && h.storage.configured && h.storage.legionella_due && this.config.settings.legionella_enabled && this.config.settings.storage_type === "dhw" && h.storage.last_hot) notes.push(["blue", "sun", "Legionellenschutz steht an", "Der Speicher soll diese Woche einmal auf 60 °C – SmartHeat nutzt dafür den nächsten Sonnenstrom.", null]);
     for (const id of h.rain_rooms || []) notes.push(["warn", "rain", `${this.area(id).name}: Fenster offen – es regnet`, "Bitte das Fenster schließen.", id]);
+    for (const c of h.link_conflicts || []) notes.push(["warn", "split", `${this.area(c.a).name} und ${this.area(c.b).name} arbeiten gegeneinander`, `Die Räume sind offen verbunden, sollen aber ${deg(c.ta)} und ${deg(c.tb)} haben. Ein Thermostat heizt dann, das andere schließt – am besten ähnliche Temperaturen einstellen.`]);
     if (h.tado && h.tado.limited && !h.tado.auto_assist) notes.push(["warn", "alert", "Tado: Tageslimit fast erreicht", `SmartHeat hat heute ${h.tado.writes_today} von ${h.tado.budget} Befehlen an Tado geschickt und spart jetzt kleine Korrekturen ein.`]);
     if (h.season_advice === "start") notes.push(["warn", "flame", "Heizsaison einschalten?", "Die nächsten Tage werden kalt, die Heizsaison ist aber noch aus.", null, "seasonon"]);
     if (h.season_advice === "stop") notes.push(["sage", "sun", "Heizsaison beenden?", "Die nächsten Tage werden warm – die Heizung wird wohl nicht mehr gebraucht.", null, "seasonoff"]);
@@ -876,6 +905,11 @@ class SmartHeatPanel extends HTMLElement {
           <span class="lbl">Höchstens<small>Gilt auch für Boost, Drehen am Thermostat und Sonnenstrom – z. B. gegen Kinderhände am Thermostat. Leer = keine Grenze.</small></span>
           <span><input type="number" min="10" max="30" step="0.5" value="${d.max_temp ?? ""}" placeholder="–" data-act="rset" data-k="max_temp"> °C</span>
         </div></div>
+      <div class="card"><label class="tg" style="justify-content:space-between;width:100%"><span><span class="h2">Fußbodenheizung oder andere Wärme, die immer läuft</span><br><span class="hint">Z. B. eine Fußbodenheizung im Bad, die an der Zentralheizung hängt und sich nicht regeln lässt. SmartHeat lernt dann, wie warm der Raum allein dadurch bleibt, und zeigt, welche Heizzeiten darunter liegen und deshalb nichts bewirken. Der Heizkörper ist nur für mehr Wärme da (z. B. morgens zum Duschen).</span></span>
+        <span class="switch"><input type="checkbox" data-act="rbool" data-k="base_heat" ${d.base_heat ? "checked" : ""}><span></span></span></label>
+        ${(() => { const b = this.rs(this.st.room) && this.rs(this.st.room).base_heat; if (!b) return ""; return b.learned ? `<p class="sub" style="margin-top:10px">Ohne Heizkörper hält sich der Raum bei etwa <b>${deg(b.temp)}</b>.${b.useless_temps.length ? ` Heizzeiten mit ${b.useless_temps.map(deg).join(", ")} liegen darunter – der Heizkörper bleibt dann ohnehin zu.` : ""}</p>` : `<p class="sub" style="margin-top:10px">SmartHeat lernt noch (${minutesText(b.minutes)} von 3 h gemessen, nur wenn der Heizkörper länger zu ist).</p>`; })()}
+      </div>
+      ${(() => { const ls = (this.config.settings.room_links || []).filter((l) => l.a === this.st.room || l.b === this.st.room); if (!ls.length) return ""; return `<div class="card"><span class="h2">Verbundene Räume</span><p class="sub">${ls.map((l) => `${esc(this.area(l.a === this.st.room ? l.b : l.a).name)} (${l.kind === "open" ? "offen" : "über die Stiege"}${l.share_windows ? ", Fenster/Türen geteilt" : ""})`).join(" · ")}</p><button class="btn ghost" data-act="nav" data-view="settings" data-stab="rooms">Ändern</button></div>`; })()}
       <div class="card"><label class="tg" style="justify-content:space-between;width:100%"><span><span class="h2">Sonnenseite</span><br><span class="hint">Liegt der Raum nach Süden? An sonnigen Tagen heizt er zwischen 10 und 16 Uhr ${num(this.config.settings.sun_reduce)} °C weniger – die Sonne hilft mit.${this.config.settings.sun_enabled ? "" : " (Unter Einstellungen → Außentemperatur einschalten.)"}</span></span>
         <span class="switch"><input type="checkbox" data-act="rbool" data-k="sunny" ${d.sunny ? "checked" : ""}><span></span></span></label></div>
       ${this.isAdmin && this.config.rooms[this.st.room] ? `<div class="card"><span class="h2">Raum entfernen</span><p class="hint">SmartHeat regelt diesen Raum dann nicht mehr. Die Thermostate bleiben wie sie sind.</p><button class="btn danger" data-act="delroom">Raum aus SmartHeat entfernen</button></div>` : ""}
@@ -1142,7 +1176,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           <option value="standard" ${s.insulation === "standard" ? "selected" : ""}>normal</option>
           <option value="insulated" ${s.insulation === "insulated" ? "selected" : ""}>gut (Neubau, gedämmt)</option></select>
       </div></div>`,
-      rooms: () => this._roomsSettings(),
+      rooms: () => `${this._roomsSettings()}${this._linksSettings()}`,
       times: () => `${this._profileSettings()}${this._seasonSettings()}${this._suggestionSettings()}`,
       presence: () => `${this._presenceSettings()}${this._vacationSettings()}`,
       notify: () => this._notifySettings(),
@@ -1699,6 +1733,12 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           if (!en || new Date(en) <= new Date(st)) { this.toast("Bitte angeben, wann ihr zurückkommt (nach dem Beginn)."); break; }
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { vacation_start: new Date(st).toISOString(), vacation_end: new Date(en).toISOString() } });
           this.render(); this.toast("Urlaub gespeichert."); break; }
+        case "linknew": this.st.newLink = { ...(this.st.newLink || {}), [el.dataset.k]: el.value }; this.render(); break;
+        case "linkadd": { const nl = this.st.newLink || {}; const links = [...(this.config.settings.room_links || []), { a: nl.a, b: nl.b, kind: nl.kind || "open", share_windows: (nl.kind || "open") === "open" }]; this.st.newLink = {}; await this._saveLinks(links); this.toast("Verbindung gespeichert."); break; }
+        case "linkdel": { const links = [...(this.config.settings.room_links || [])]; links.splice(Number(el.dataset.i), 1); await this._saveLinks(links); break; }
+        case "linkset": { const links = (this.config.settings.room_links || []).map((l) => ({ ...l })); const l = links[Number(el.dataset.i)];
+          if (el.dataset.k === "kind") { l.kind = el.value; l.share_windows = el.value === "open"; } else l.share_windows = el.checked;
+          await this._saveLinks(links); break; }
         case "person": { const set = new Set(this.config.settings.presence_persons || []);
           const all = (this.status.house.persons || []).map((p) => p.entity_id);
           if (!set.size) all.forEach((p) => set.add(p));

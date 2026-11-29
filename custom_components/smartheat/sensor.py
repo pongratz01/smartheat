@@ -25,6 +25,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([
         HouseHeatingMinutes(manager), HouseOutdoorTemp(manager),
         OilLevel(manager), OilConsumption(manager), OilReach(manager), PvHeatEnergy(manager),
+        StorageEnergy(manager),
     ])
     await setup_dynamic_platform(
         hass, entry, async_add_entities,
@@ -266,3 +267,29 @@ class PvHeatEnergy(_HouseSensor):
     @property
     def native_value(self):
         return self.manager.energy.status()["pv_kwh_total"]
+
+
+
+class StorageEnergy(_HouseSensor):
+    """Usable heat in the hot water / buffer tank."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY_STORAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "kWh"
+    _attr_icon = "mdi:water-boiler"
+
+    def __init__(self, manager):
+        super().__init__(manager, "storage_energy")
+
+    @property
+    def available(self) -> bool:
+        return self.manager.storage.configured
+
+    @property
+    def native_value(self):
+        return self.manager.storage.status()["kwh"]
+
+    @property
+    def extra_state_attributes(self):
+        st = self.manager.storage.status()
+        return {k: st[k] for k in ("top", "bottom", "mean", "charging", "last_hot", "legionella_due")}

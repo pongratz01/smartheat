@@ -9,6 +9,7 @@ from homeassistant.util import dt as dt_util
 
 from .energy import KWH_PER_LITRE, hdd_minute, litres_per_hdd, process_level, reach_days
 from .pv import Consumer, SurplusState, step
+from .storage import ChargeDetector, legionella_due, mean_temp, stored_kwh
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +88,7 @@ class EnergyTracker:
             ac_wh = ac_pv_rooms * float(s["ac_power_default"]) / 60
             day["pv_wh"] += ac_wh
             self.data["pv_wh_total"] = self.data.get("pv_wh_total", 0.0) + ac_wh
+        self.manager.storage.tick(now, rod_on, day)
         self._check_warning(now)
 
     def _check_warning(self, now: datetime) -> None:
@@ -111,7 +113,7 @@ class EnergyTracker:
         month_keys = [k for k in days if k.startswith(today.strftime("%Y-%m"))]
         season_start = today.replace(month=7, day=1) if today.month >= 7 else today.replace(year=today.year - 1, month=7, day=1)
         season_keys = [k for k in days if k >= season_start.isoformat()]
-        oil = lambda keys: round(sum(days[k].get("oil", 0.0) for k in keys), 1)  # noqa: E731
+        oil = lambda keys: round(sum(days.get(k, {}).get("oil", 0.0) for k in keys), 1)  # noqa: E731
         reach = reach_days(level, days)
         lph = litres_per_hdd(days)
         return {
@@ -132,6 +134,104 @@ class EnergyTracker:
             "days": [{"date": k, **{kk: round(v, 2) for kk, v in days[k].items()}} for k in sorted(days)[-60:]],
             "oil_total": round(self.data.get("oil_total", 0.0), 1),
             "pv_kwh_total": round(self.data.get("pv_wh_total", 0.0) / 1000, 2),
+        }
+
+
+class StorageMonitor:
+    """Hot water / buffer tank with a top and a bottom sensor."""
+
+    def __init__(self, hass: HomeAssistant, manager) -> None:
+        self.hass = hass
+        self.manager = manager
+        self.detector = ChargeDetector()
+
+    @property
+    def settings(self) -> dict:
+        return self.manager.store.settings
+
+    @property
+    def data(self) -> dict:
+        return self.manager.store.runtime.setdefault("storage", {})
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.settings.get("storage_top_entity") or self.settings.get("storage_bottom_entity"))
+
+    def temps(self) -> tuple[float | None, float | None]:
+        s = self.settings
+        return _float(self.hass, s.get("storage_top_entity")), _float(self.hass, s.get("storage_bottom_entity"))
+
+    def control_temp(self) -> float | None:
+        """Temperature that decides whether the heating rod may run."""
+        if self.configured:
+            return mean_temp(*self.temps())
+        return _float(self.hass, self.settings.get("rod_temp_entity"))
+
+    def legionella_due(self, now: datetime | None = None) -> bool:
+        s = self.settings
+        if not self.configured or s.get("storage_type") != "dhw" or not s.get("legionella_enabled"):
+            return False
+        last = self.data.get("last_hot")
+        return legionella_due(dt_util.parse_datetime(last) if last else None, now or dt_util.now(), float(s["legionella_days"]))
+
+    def rod_allowed(self) -> bool:
+        s = self.settings
+        temp = self.control_temp()
+        top, _ = self.temps()
+        limit = float(s["rod_max_temp"])
+        if self.legionella_due():
+            limit = max(limit, float(s["legionella_temp"]) + 2)
+        if top is not None and top >= max(float(s["rod_max_top"]), limit):
+            return False
+        return temp is None or temp < limit
+
+    def tick(self, now: datetime, rod_on: bool, day: dict) -> None:
+        if not self.configured:
+            return
+        s = self.settings
+        top, bottom = self.temps()
+        mean = mean_temp(top, bottom)
+        if self.detector.add(now, mean, rod_on):
+            day["boiler_min"] = day.get("boiler_min", 0) + 1
+        if rod_on:
+            day["rod_min"] = day.get("rod_min", 0) + 1
+        hot_ref = max(v for v in (top, bottom) if v is not None) if mean is not None else None
+        if hot_ref is not None and hot_ref >= float(s["legionella_temp"]):
+            self.data["last_hot"] = now.isoformat()
+            self.data.pop("legionella_warned", None)
+        if self.legionella_due(now) and s.get("legionella_enabled"):
+            last = self.data.get("last_hot")
+            overdue = last is None or now - dt_util.parse_datetime(last) >= timedelta(days=float(s["legionella_days"]) + 1)
+            if overdue and last is not None and not self.data.get("legionella_warned"):
+                self.data["legionella_warned"] = now.isoformat()
+                self.manager.async_fire_event("legionella_due", None, days=round((now - dt_util.parse_datetime(last)).days))
+        if top is not None and s.get("storage_type") == "dhw":
+            if top < float(s["hot_water_min"]) and not self.data.get("low_warned"):
+                self.data["low_warned"] = now.isoformat()
+                self.manager.async_fire_event("hot_water_low", None, temp=round(top, 1))
+            elif top >= float(s["hot_water_min"]) + 3:
+                self.data.pop("low_warned", None)
+
+    def status(self) -> dict:
+        s = self.settings
+        top, bottom = self.temps()
+        last = self.data.get("last_hot")
+        days = self.manager.energy.data.get("days", {})
+        today = days.get(dt_util.now().date().isoformat(), {})
+        return {
+            "configured": self.configured,
+            "type": s.get("storage_type"),
+            "top": top, "bottom": bottom,
+            "mean": round(mean_temp(top, bottom), 1) if mean_temp(top, bottom) is not None else None,
+            "kwh": round(k, 1) if (k := stored_kwh(float(s["storage_volume"]), top, bottom)) is not None else None,
+            "charging": self.detector.charging,
+            "last_hot": last,
+            "legionella_due": self.legionella_due(),
+            "hot_water_low": bool(self.data.get("low_warned")),
+            "boiler_min_today": today.get("boiler_min", 0),
+            "rod_min_today": today.get("rod_min", 0),
+            "rod_allowed": self.rod_allowed(),
+            "entities": [e for e in (s.get("storage_top_entity"), s.get("storage_bottom_entity")) if e],
         }
 
 
@@ -170,8 +270,7 @@ class PvController:
         out: list[Consumer] = []
         rod: list[Consumer] = []
         if s.get("rod_entity") and s.get("rod_pv", True):
-            water = _float(self.hass, s.get("rod_temp_entity"))
-            allowed = self.hass.states.get(s["rod_entity"]) is not None and (water is None or water < float(s["rod_max_temp"]))
+            allowed = self.hass.states.get(s["rod_entity"]) is not None and self.manager.storage.rod_allowed()
             rod.append(Consumer("rod", float(s["rod_power"]), allowed, float(s["pv_min_on"]), float(s["pv_min_off"])))
         rooms: list[Consumer] = []
         for area_id, room in self.manager.rooms.items():

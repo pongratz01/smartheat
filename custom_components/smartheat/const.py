@@ -91,7 +91,17 @@ DEFAULT_SETTINGS = {
     "rod_power": 3000,
     "rod_power_entity": "",
     "rod_temp_entity": "",
-    "rod_max_temp": 60,
+    "rod_max_temp": 60,            # heating rod off when the tank (mean) reaches this
+    "rod_max_top": 75,             # safety: off when the top sensor reaches this
+    # hot water / buffer tank
+    "storage_top_entity": "",
+    "storage_bottom_entity": "",
+    "storage_volume": 200,         # litres
+    "storage_type": "dhw",         # dhw (drinking hot water) | buffer
+    "hot_water_min": 45,           # °C at the top – below: "hot water running low"
+    "legionella_enabled": True,
+    "legionella_temp": 60,
+    "legionella_days": 7,
     "rod_pv": True,
     "pv_enabled": False,
     "pv_grid_entity": "",          # grid power sensor (Solax: feed-in power)

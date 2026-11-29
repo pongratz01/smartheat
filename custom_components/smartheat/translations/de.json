@@ -70,6 +70,9 @@
       },
       "house_pv_heat_energy": {
         "name": "Mit Sonnenstrom geheizt"
+      },
+      "house_storage_energy": {
+        "name": "Wärme im Speicher"
       }
     },
     "binary_sensor": {

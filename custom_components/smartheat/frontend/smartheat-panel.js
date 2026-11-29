@@ -565,6 +565,8 @@ class SmartHeatPanel extends HTMLElement {
     for (const sr of h.slow_rooms || []) notes.push(["blue", "rise", `${this.area(sr.area_id).name} wird deutlich langsamer warm`, `Nur ${num(sr.rate)} °C pro Stunde (andere Räume ~${num(sr.median)}). Heizkörper entlüften oder hydraulischen Abgleich prüfen lassen.`, sr.area_id]);
     if (this.suggestions && this.suggestions.length) notes.push(["blue", "clock", `${this.suggestions.length} Vorschlag${this.suggestions.length > 1 ? "e" : ""} für eure Heizzeiten`, "Aus euren Heimkehrzeiten gelernt – unter Einstellungen → Heizplan-Vorschläge.", null, "suggest"]);
     if (h.energy && h.energy.level != null && h.energy.reach_days != null && h.energy.reach_days <= this.config.settings.oil_warn_days) notes.push(["warn", "drop", "Heizöl wird knapp", `Noch etwa ${Math.round(h.energy.level)} l – reicht bei diesem Wetter ~${h.energy.reach_days} Tage.`, null]);
+    if (h.storage && h.storage.configured && h.storage.hot_water_low) notes.push(["warn", "drop", "Warmwasser wird knapp", `Oben im Speicher nur noch ${deg(h.storage.top)}.`, null]);
+    if (h.storage && h.storage.configured && h.storage.legionella_due && this.config.settings.legionella_enabled && this.config.settings.storage_type === "dhw" && h.storage.last_hot) notes.push(["blue", "sun", "Legionellenschutz steht an", "Der Speicher soll diese Woche einmal auf 60 °C – SmartHeat nutzt dafür den nächsten Sonnenstrom.", null]);
     if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
     if (h.summer_active) notes.push(["sage", "sun", "Sommerpause aktiv", `Draußen im Schnitt ${deg(h.outdoor_avg)} – die Heizung bleibt aus.`, null]);
     if (!notes.length) return "";
@@ -1000,7 +1002,7 @@ class SmartHeatPanel extends HTMLElement {
       } else if (c.series) {
         const xh = svg.querySelector(".xh");
         const all = c.series.flatMap((s) => s.points.map((p) => p[0])); if (!all.length) return;
-        const x0 = this.stats.start, x1 = this.stats.end;
+        const x0 = c.x0 ?? this.stats.start, x1 = c.x1 ?? this.stats.end;
         el.addEventListener("mousemove", (ev) => {
           const r = svg.getBoundingClientRect(); const f = (ev.clientX - r.left) / r.width; const vbx = f * 720;
           if (vbx < 40) { tip.style.display = "none"; xh.style.display = "none"; return; }
@@ -1198,6 +1200,19 @@ class SmartHeatPanel extends HTMLElement {
         ${n("oil_warn_days", "… oder wenn es nur noch so lange reicht", "", "Tage", 'min="1" max="120"')}
       </div></div>
 
+      <div class="card"><span class="h2">Speicher im Heizschrank</span>
+      <p class="hint">Mit einem Sensor oben und einem unten weiß SmartHeat, wie viel Wärme im Speicher steckt, steuert den Heizstab danach, warnt bei knappem Warmwasser und kümmert sich um den Legionellenschutz.</p>
+      <div class="rows">
+        ${sel("storage_top_entity", "Temperatur oben", "", isSensor("temperature"))}
+        ${sel("storage_bottom_entity", "Temperatur unten", "", isSensor("temperature"))}
+        ${s.storage_top_entity || s.storage_bottom_entity ? `
+        ${n("storage_volume", "Inhalt", "Für die Berechnung der gespeicherten Wärme", "Liter", 'min="30" max="3000" step="10"')}
+        <span class="lbl">Art des Speichers</span><select data-act="gset" data-k="storage_type"><option value="dhw" ${s.storage_type === "dhw" ? "selected" : ""}>Warmwasser (Trinkwasser)</option><option value="buffer" ${s.storage_type === "buffer" ? "selected" : ""}>Pufferspeicher (Heizwasser)</option></select>
+        ${s.storage_type === "dhw" ? `${n("hot_water_min", "„Warmwasser wird knapp“ unter", "Gemessen oben", "°C", 'min="30" max="60"')}
+          ${sw("legionella_enabled", "Legionellenschutz", "Einmal pro Woche auf 60 °C – bevorzugt mit Sonnenstrom über den Heizstab. Klappt es nicht, kommt ein Hinweis.")}
+          ${s.legionella_enabled ? n("legionella_days", "Mindestens alle", "", "Tage", 'min="1" max="14"') : ""}` : ""}` : ""}
+      </div></div>
+
       <div class="card"><span class="h2">Sonnenstrom zum Heizen</span>
       <p class="hint">Bei PV-Überschuss schaltet SmartHeat den Heizstab ein und lässt Klimaanlagen (im jeweiligen Raum unter Einrichtung zugeordnet) mit Sonnenstrom heizen. Wird wieder Strom aus dem Netz bezogen, schaltet es nacheinander ab – mit Mindestlaufzeiten, damit nichts ständig schaltet.</p>
       ${pv.enabled ? `<p class="sub">Gerade ${pv.surplus == null ? "kein Messwert" : pv.surplus >= 0 ? `<b>${Math.round(pv.surplus)} W</b> Überschuss` : `<b>${Math.round(-pv.surplus)} W</b> Netzbezug`}${pv.running && pv.running.length ? ` · läuft: ${pv.running.map((c) => (c === "rod" ? "Heizstab" : `Klima ${esc(this.area(c.slice(3)).name)}`)).join(", ")}` : ""}${pv.blocked ? ` · ${esc(pv.blocked)}` : ""}</p>` : ""}
@@ -1219,8 +1234,11 @@ class SmartHeatPanel extends HTMLElement {
         ${sel("rod_entity", "Schalter (z. B. Shelly)", "", (e) => e.startsWith("switch.") || e.startsWith("input_boolean."))}
         ${s.rod_entity ? `${n("rod_power", "Leistung", "", "W", 'step="100" min="200" max="9000"')}
           ${sel("rod_power_entity", "Leistungsmessung (optional)", "z. B. Shelly-Leistung – für genaue kWh", isSensor("power"))}
-          ${sel("rod_temp_entity", "Wassertemperatur (optional)", "", isSensor("temperature"))}
-          ${s.rod_temp_entity ? n("rod_max_temp", "Abschalten ab", "", "°C", 'min="30" max="90"') : ""}
+          ${s.storage_top_entity || s.storage_bottom_entity
+            ? `${n("rod_max_temp", "Speicher (Mittelwert) höchstens", "Darüber schaltet der Heizstab ab – beim Legionellenschutz darf er kurz auf 62 °C", "°C", 'min="30" max="85"')}
+               ${n("rod_max_top", "Oben höchstens", "Sicherheitsgrenze am oberen Sensor", "°C", 'min="40" max="95"')}`
+            : `${sel("rod_temp_entity", "Wassertemperatur (optional)", "Besser: unten unter „Speicher“ beide Sensoren wählen", isSensor("temperature"))}
+               ${s.rod_temp_entity ? n("rod_max_temp", "Abschalten ab", "", "°C", 'min="30" max="90"') : ""}`}
           ${sw("rod_pv", "Heizstab mit Sonnenstrom steuern", "Aus = SmartHeat schaltet ihn nicht, zählt aber den Verbrauch")}` : ""}
       </div></div>`;
   }
@@ -1248,6 +1266,52 @@ class SmartHeatPanel extends HTMLElement {
       ${this.isAdmin ? `<label class="btn ghost" style="display:inline-block">Sicherung einspielen<input type="file" accept=".json,application/json" data-act="import" style="display:none"></label>` : ""}</div>`;
   }
 
+  async _loadStorageStats() {
+    this.storageStats = { loading: true };
+    const ids = (this.status.house.storage || {}).entities || [];
+    const end = new Date(); const start = new Date(end - 48 * 36e5);
+    try {
+      const r = await this.ws("recorder/statistics_during_period", { start_time: start.toISOString(), end_time: end.toISOString(), statistic_ids: ids, period: "5minute", types: ["mean"] });
+      this.storageStats = { data: r, start: start.getTime(), end: end.getTime() };
+    } catch (err) { this.storageStats = { data: {}, start: start.getTime(), end: end.getTime() }; }
+    if (this.st.view === "energy") this.render();
+  }
+
+  _storageCard(sto) {
+    const s = this.config.settings;
+    const pct = (t) => Math.max(4, Math.min(100, ((t ?? 10) - 10) / 60 * 100));
+    const col = (t) => tempColor(t == null ? 12 : 12 + (t - 20) / 45 * 13);
+    let chart = `<div class="empty">Verlauf wird geladen …</div>`;
+    if (this.storageStats && !this.storageStats.loading) {
+      const d = this.storageStats.data || {};
+      const series = [
+        { name: "Unten", color: "var(--s1)", points: this._pts(d[s.storage_bottom_entity]) },
+        { name: "Oben", color: "var(--s2)", points: this._pts(d[s.storage_top_entity]) },
+      ].filter((x) => x.points.length);
+      this.charts.stor = { series, unit: " °C", x0: this.storageStats.start, x1: this.storageStats.end };
+      chart = series.length ? lineChart("stor", series, { x0: this.storageStats.start, x1: this.storageStats.end, unit: "°" })
+        : `<div class="empty">Für diese Sensoren zeichnet Home Assistant keine Langzeitstatistik auf (state_class fehlt).</div>`;
+    }
+    const last = sto.last_hot ? new Date(sto.last_hot).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" }) : "noch nie gemessen";
+    return `<div class="card"><span class="h2">Speicher</span>
+      <div style="display:flex;gap:24px;align-items:center;flex-wrap:wrap;margin-top:12px">
+        <div style="width:70px;height:150px;border-radius:35px;border:2px solid var(--line);position:relative;overflow:hidden;background:var(--card2)" title="oben ${num(sto.top)} °C · unten ${num(sto.bottom)} °C">
+          <div style="position:absolute;left:0;right:0;top:0;height:50%;background:${col(sto.top)};opacity:${0.35 + pct(sto.top) / 160}"></div>
+          <div style="position:absolute;left:0;right:0;bottom:0;height:50%;background:${col(sto.bottom)};opacity:${0.35 + pct(sto.bottom) / 160}"></div>
+          <div style="position:absolute;top:18%;width:100%;text-align:center;font-weight:500">${num(sto.top)}°</div>
+          <div style="position:absolute;bottom:18%;width:100%;text-align:center;font-weight:500">${num(sto.bottom)}°</div>
+        </div>
+        <div class="kv" style="flex:1;min-width:260px">
+          <div><div class="k">Wärme im Speicher</div><div class="v">${sto.kwh != null ? num(sto.kwh) + " kWh" : "–"}</div><div class="sub">bei ${s.storage_volume} l</div></div>
+          <div><div class="k">Gerade</div><div class="v ${sto.charging ? "heat" : ""}">${sto.charging ? "Kessel lädt" : this.status.house.pv && this.status.house.pv.rod_on ? "Heizstab heizt" : "Ruhe"}</div><div class="sub">${sto.charging ? "Temperatur steigt ohne Heizstab (geschätzt)" : ""}</div></div>
+          <div><div class="k">Heute geladen</div><div class="v">${minutesText(sto.boiler_min_today)}</div><div class="sub">vom Kessel (geschätzt) · Heizstab ${minutesText(sto.rod_min_today)}</div></div>
+          ${sto.type === "dhw" && s.legionella_enabled ? `<div><div class="k">Legionellenschutz</div><div class="v ${sto.legionella_due ? "warnc" : "ok"}">${sto.legionella_due ? "fällig" : "erledigt"}</div><div class="sub">zuletzt ≥ ${s.legionella_temp} °C: ${last}</div></div>` : ""}
+        </div>
+      </div>
+      <div class="section">Verlauf der letzten 48 Stunden</div>${chart}
+    </div>`;
+  }
+
   _energy() {
     const e = (this.status.house || {}).energy || {}; const pv = (this.status.house || {}).pv || {};
     if (!e.configured && !pv.enabled && !this.config.settings.rod_entity) return `<div class="card"><span class="h2">Energie</span><p class="sub">Wähle unter Einstellungen → Heizöl deine Tank-Sensoren (z. B. Oilfox) und richte „Sonnenstrom zum Heizen“ ein.</p>${this.isAdmin ? `<button class="btn" data-act="nav" data-view="settings">Zu den Einstellungen</button>` : ""}</div>`;
@@ -1258,7 +1322,10 @@ class SmartHeatPanel extends HTMLElement {
     const hddBars = days.map((d) => ({ label: new Date(d.date).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" }), value: d.hdd || 0 }));
     const pvBars = days.map((d) => ({ label: new Date(d.date).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" }), value: (d.pv_wh || 0) / 1000 }));
     this.charts.oil = { bars: oilBars, fmt: (v) => `${num(v)} l` }; this.charts.hdd = { bars: hddBars, fmt: (v) => `${num(v)} Gradtage` }; this.charts.pvb = { bars: pvBars, fmt: (v) => `${num(v)} kWh` };
+    const sto = (this.status.house || {}).storage || {};
+    if (sto.configured && !this.storageStats) this._loadStorageStats();
     return `<div class="stack">
+      ${sto.configured ? this._storageCard(sto) : ""}
       ${e.configured ? `<div class="card"><span class="h2">Heizöl</span>
         <div class="kv" style="margin-top:12px">
           <div><div class="k">Im Tank</div><div class="v">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</div></div>

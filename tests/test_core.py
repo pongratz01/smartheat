@@ -215,3 +215,16 @@ def test_schedule_suggestions():
     assert sug[0]["day"] == "wed" and sug[0]["current"] == "15:00" and sug[0]["suggested"] == "17:15"
     new = apply(sched, "wed", "15:00", "17:15")
     assert {"start": "17:15", "temp": 21.0} in new["wed"]
+
+
+def test_storage_helpers():
+    from datetime import timedelta
+    from custom_components.smartheat.storage import ChargeDetector, legionella_due, stored_kwh
+    assert round(stored_kwh(200, 60, 40), 2) == round(200 * 1.163 * 40 / 1000, 2)
+    det = ChargeDetector()
+    t = datetime(2026, 11, 30, 6, 0)
+    vals = [40, 40.2, 41, 42, 43, 44]
+    res = [det.add(t + timedelta(minutes=3 * i), v, False) for i, v in enumerate(vals)]
+    assert res[-1] and not res[1]
+    assert not ChargeDetector().add(t, 40, True)
+    assert legionella_due(None, t) and not legionella_due(t - timedelta(days=2), t)

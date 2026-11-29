@@ -25,6 +25,7 @@ dazu Klimaanlagen als Zusatzheizung mit Sonnenstrom, einen Heizstab und die Ausw
 **Energie**
 - Heizöl aus Tank-Sensoren (z. B. Oilfox): Verbrauch pro Tag, Nachfüllungen, Kosten, Verbrauch je Heizgradtag, Reichweite, Erinnerung
 - PV-Überschuss (z. B. Solax): Heizstab (Shelly) und Klimaanlagen (Wärmepumpe) heizen mit Sonnenstrom, Heizkörper werden dabei abgesenkt
+- Speicher im Heizschrank mit zwei Fühlern (oben/unten): gespeicherte Wärme in kWh, Heizstab-Grenzen nach Mittel- und Oben-Temperatur, Erkennung „Kessel lädt“ (geschätzt), Warnung bei knappem Warmwasser, Legionellenschutz bevorzugt mit Sonnenstrom
 - Statistiken je Raum und Haus
 
 **Bedienung**

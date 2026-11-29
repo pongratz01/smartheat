@@ -70,6 +70,9 @@
       },
       "house_pv_heat_energy": {
         "name": "Heated with solar power"
+      },
+      "house_storage_energy": {
+        "name": "Heat in storage tank"
       }
     },
     "binary_sensor": {

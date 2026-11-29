@@ -23,7 +23,7 @@ from .const import (
     SIGNAL_ROOMS_CHANGED,
     STATIC_URL,
 )
-from .house_energy import EnergyTracker, PvController
+from .house_energy import EnergyTracker, PvController, StorageMonitor
 from .notify import Notifier
 from .presence import ReturnEstimate, Track, distance_km, estimate_return
 from .room import RoomController
@@ -51,6 +51,7 @@ class SmartHeatManager:
         self.notifier = Notifier(hass, self)
         self.energy = EnergyTracker(hass, self)
         self.pv = PvController(hass, self)
+        self.storage = StorageMonitor(hass, self)
         self._forecast_at: datetime | None = None
         self.sunny_hours: set[int] = set()
         self.presence = "home"                  # home | away | returning
@@ -480,6 +481,7 @@ class SmartHeatManager:
             "slow_rooms": self.slow_rooms(),
             "energy": self.energy.status(),
             "pv": self.pv.status(),
+            "storage": self.storage.status(),
             "free_days": {d.isoformat(): r for d, r in self.free_days.items()},
             "vacation": (
                 {"end": vi["end"].isoformat() if vi["end"] else None, "source": vi["source"]}
@@ -623,6 +625,10 @@ class SmartHeatManager:
             return not self.exercise_active()
         if kind == "oil_low":
             return self.energy.data.get("warned") is None
+        if kind == "hot_water_low":
+            return not self.storage.data.get("low_warned")
+        if kind == "legionella_due":
+            return not self.storage.legionella_due()
         return False
 
     async def _on_person(self, _event) -> None:

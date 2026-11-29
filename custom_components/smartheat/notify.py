@@ -38,6 +38,8 @@ EVENT_KINDS = {
     "weekly_report": timedelta(days=5),
     "oil_low": timedelta(days=7),
     "oil_refill": timedelta(hours=12),
+    "hot_water_low": timedelta(hours=6),
+    "legionella_due": timedelta(days=3),
 }
 EVENT_LABELS = {
     "window_long": "Fenster zu lange offen",
@@ -56,6 +58,8 @@ EVENT_LABELS = {
     "weekly_report": "Wochenbericht",
     "oil_low": "Heizöl wird knapp",
     "oil_refill": "Tank befüllt",
+    "hot_water_low": "Warmwasser wird knapp",
+    "legionella_due": "Legionellenschutz überfällig",
 }
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
 # Delivered to everybody, also when away (they concern the absent people themselves)
@@ -116,6 +120,13 @@ class Notifier:
             days = data.get("days")
             reach = f" – reicht bei diesem Wetter noch etwa {days} Tage" if days else ""
             return "Heizöl wird knapp", f"Noch etwa {data.get('litres')} Liter im Tank{reach}. Zeit zum Bestellen."
+        if kind == "hot_water_low":
+            return "Warmwasser wird knapp", f"Oben im Speicher sind nur noch {_fmt(data.get('temp', 0))} °C."
+        if kind == "legionella_due":
+            return "Legionellenschutz überfällig", (
+                f"Der Speicher war seit {data.get('days')} Tagen nicht mehr auf 60 °C. "
+                "Mit Sonnenstrom hat es nicht geklappt – bitte einmal aufheizen (Heizstab oder Kessel)."
+            )
         if kind == "oil_refill":
             return "Tank befüllt", f"Es wurden etwa {data.get('litres')} Liter Heizöl nachgefüllt."
         if kind == "weekly_report":

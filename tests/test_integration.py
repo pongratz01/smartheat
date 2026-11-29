@@ -647,3 +647,57 @@ async def test_v08_energy_pv_profiles_assist(hass, setup, freezer):
     from homeassistant.helpers import intent
     resp = await intent.async_handle(hass, "test", "SmartHeatTemperature", {"area": {"value": area.id}})
     assert "Bad" in resp.speech["plain"]["speech"]
+
+
+async def test_storage_tank(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    notes = []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_x", _notify)
+    hass.states.async_set("sensor.speicher_oben", "58", {"unit_of_measurement": "°C"})
+    hass.states.async_set("sensor.speicher_unten", "40", {"unit_of_measurement": "°C"})
+    hass.states.async_set("switch.heizstab", "off")
+    await mgr.async_save_settings({
+        "storage_top_entity": "sensor.speicher_oben", "storage_bottom_entity": "sensor.speicher_unten",
+        "storage_volume": 200, "rod_entity": "switch.heizstab", "rod_max_temp": 55,
+        "notify_targets": [{"service": "mobile_app_x", "events": ["hot_water_low"]}],
+        "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
+    st = mgr.storage
+    # never been at 60 °C -> legionella due -> rod may heat to 62 instead of 55
+    assert st.legionella_due() and st.rod_allowed()
+    assert mgr.house_status()["storage"]["kwh"] == round(200 * 1.163 * 39 / 1000, 1)
+    hass.states.async_set("sensor.speicher_oben", "61", {"unit_of_measurement": "°C"})
+    async def tick(n=1):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+    await tick()
+    assert not st.legionella_due()
+    hass.states.async_set("sensor.speicher_unten", "52", {"unit_of_measurement": "°C"})
+    await tick()
+    assert not st.rod_allowed()                     # mean 56.5 >= 55
+    # boiler heats the tank while the rod is off -> detected
+    for i, (top, bottom) in enumerate([(50, 30), (50, 30), (51, 31), (52, 33), (53, 34)]):
+        hass.states.async_set("sensor.speicher_oben", str(top), {"unit_of_measurement": "°C"})
+        hass.states.async_set("sensor.speicher_unten", str(bottom), {"unit_of_measurement": "°C"})
+        await tick(3)
+    assert mgr.house_status()["storage"]["charging"]
+    assert mgr.house_status()["storage"]["boiler_min_today"] > 0
+    # hot water low
+    hass.states.async_set("sensor.speicher_oben", "41", {"unit_of_measurement": "°C"})
+    await tick()
+    assert any("Warmwasser" in n["title"] for n in notes)
+
+
+async def test_house_entities_exist_right_after_start(hass, setup):
+    """Regression (v0.8): house status crashed before the first minute tick."""
+    for eid in ("sensor.smartheat_house_heating_minutes", "sensor.smartheat_house_outdoor_temperature",
+                "sensor.smartheat_house_pv_heat_energy", "sensor.smartheat_house_oil_consumption"):
+        assert hass.states.get(eid) is not None, eid
+    mgr = hass.data[DOMAIN]["manager"]
+    assert mgr.house_status()["energy"]["today"] == 0

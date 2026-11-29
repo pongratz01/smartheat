@@ -36,7 +36,7 @@ dazu Klimaanlagen als Zusatzheizung mit Sonnenstrom, einen Heizstab und die Ausw
 ## Installation
 
 ### Über HACS (empfohlen)
-1. HACS → ⋮ → *Benutzerdefinierte Repositories* → URL dieses Repositories, Typ *Integration*.
+1. HACS → ⋮ → *Benutzerdefinierte Repositories* → `https://github.com/pongratz01/smartheat`, Typ *Integration*.
 2. „SmartHeat“ installieren, Home Assistant neu starten.
 3. *Einstellungen → Geräte & Dienste → Integration hinzufügen → SmartHeat*.
 
@@ -82,3 +82,7 @@ SmartHeat legt `custom_sentences/de/smartheat.yaml` an, z. B. „Mach das Bad wa
 pip install pytest-homeassistant-custom-component
 pytest
 ```
+
+## Lizenz
+
+Copyright (c) 2026 pongratz01. Alle Rechte vorbehalten – siehe [LICENSE](LICENSE).

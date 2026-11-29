@@ -42,8 +42,9 @@ def hdd_minute(t_out: float | None, base: float = HDD_BASE) -> float:
     return max(0.0, base - t_out) / 1440.0
 
 
-def litres_per_hdd(days: dict, last_n: int = 30) -> float | None:
-    keys = sorted(days)[-last_n:]
+def litres_per_hdd(days: dict, last_n: int = 30, wood_min_limit: int = 60) -> float | None:
+    """Oil per heating degree day; days heated with the wood stove are left out."""
+    keys = [k for k in sorted(days)[-last_n:] if days[k].get("wood_min", 0) < wood_min_limit]
     oil = sum(days[k].get("oil", 0.0) for k in keys)
     hdd = sum(days[k].get("hdd", 0.0) for k in keys)
     if hdd < 5 or oil <= 0:

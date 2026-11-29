@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -206,7 +206,7 @@ async def ws_save_settings(hass, connection, msg):
     if "profiles" in clean:
         names = [str(n).strip() for n in clean["profiles"] if str(n).strip()]
         clean["profiles"] = ["Normal"] + [n for n in dict.fromkeys(names) if n != "Normal"]
-    if clean.get("storage_type", "dhw") not in ("dhw", "buffer"):
+    if clean.get("storage_type", "combi") not in ("combi", "dhw", "buffer"):
         clean.pop("storage_type")
     if clean.get("pv_grid_sign", "export_positive") not in ("export_positive", "import_positive"):
         clean.pop("pv_grid_sign")

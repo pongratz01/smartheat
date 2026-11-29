@@ -169,10 +169,34 @@ class StorageMonitor:
 
     def legionella_due(self, now: datetime | None = None) -> bool:
         s = self.settings
+        # only a tank that stores drinking water needs it – with a heat exchanger the
+        # drinking water just flows through
         if not self.configured or s.get("storage_type") != "dhw" or not s.get("legionella_enabled"):
             return False
         last = self.data.get("last_hot")
         return legionella_due(dt_util.parse_datetime(last) if last else None, now or dt_util.now(), float(s["legionella_days"]))
+
+    @property
+    def has_hot_water(self) -> bool:
+        return self.settings.get("storage_type", "combi") in ("combi", "dhw")
+
+    def wood_active(self) -> bool:
+        """Wood/coal stove next to the cabinet is running (optional entity)."""
+        s = self.settings
+        ent = s.get("wood_entity")
+        st = self.hass.states.get(ent) if ent else None
+        if st is None:
+            return False
+        if st.state == "on":
+            return True
+        try:
+            val = float(st.state)
+        except (TypeError, ValueError):
+            return False
+        unit = st.attributes.get("unit_of_measurement") or ""
+        if st.attributes.get("device_class") == "temperature" or unit in ("°C", "°F", "K"):
+            return val >= float(s["wood_temp_min"])
+        return val >= float(s["wood_power_min"])
 
     def rod_allowed(self) -> bool:
         s = self.settings
@@ -191,7 +215,11 @@ class StorageMonitor:
         s = self.settings
         top, bottom = self.temps()
         mean = mean_temp(top, bottom)
-        if self.detector.add(now, mean, rod_on):
+        wood = self.wood_active()
+        self.data["wood_on"] = wood
+        if wood:
+            day["wood_min"] = day.get("wood_min", 0) + 1
+        if self.detector.add(now, mean, rod_on) and not wood:
             day["boiler_min"] = day.get("boiler_min", 0) + 1
         if rod_on:
             day["rod_min"] = day.get("rod_min", 0) + 1
@@ -205,7 +233,7 @@ class StorageMonitor:
             if overdue and last is not None and not self.data.get("legionella_warned"):
                 self.data["legionella_warned"] = now.isoformat()
                 self.manager.async_fire_event("legionella_due", None, days=round((now - dt_util.parse_datetime(last)).days))
-        if top is not None and s.get("storage_type") == "dhw":
+        if top is not None and self.has_hot_water:
             if top < float(s["hot_water_min"]) and not self.data.get("low_warned"):
                 self.data["low_warned"] = now.isoformat()
                 self.manager.async_fire_event("hot_water_low", None, temp=round(top, 1))
@@ -225,6 +253,9 @@ class StorageMonitor:
             "mean": round(mean_temp(top, bottom), 1) if mean_temp(top, bottom) is not None else None,
             "kwh": round(k, 1) if (k := stored_kwh(float(s["storage_volume"]), top, bottom)) is not None else None,
             "charging": self.detector.charging,
+            "wood_configured": bool(s.get("wood_entity")),
+            "wood_on": self.wood_active(),
+            "wood_min_today": today.get("wood_min", 0),
             "last_hot": last,
             "legionella_due": self.legionella_due(),
             "hot_water_low": bool(self.data.get("low_warned")),

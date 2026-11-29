@@ -121,11 +121,11 @@ class Notifier:
             reach = f" – reicht bei diesem Wetter noch etwa {days} Tage" if days else ""
             return "Heizöl wird knapp", f"Noch etwa {data.get('litres')} Liter im Tank{reach}. Zeit zum Bestellen."
         if kind == "hot_water_low":
-            return "Warmwasser wird knapp", f"Oben im Speicher sind nur noch {_fmt(data.get('temp', 0))} °C."
+            return "Warmwasser wird knapp", f"Oben im Speicher sind nur noch {_fmt(data.get('temp', 0))} °C – Duschen und Baden reicht eventuell nicht mehr lange."
         if kind == "legionella_due":
             return "Legionellenschutz überfällig", (
                 f"Der Speicher war seit {data.get('days')} Tagen nicht mehr auf 60 °C. "
-                "Mit Sonnenstrom hat es nicht geklappt – bitte einmal aufheizen (Heizstab oder Kessel)."
+                "Mit Sonnenstrom hat es nicht geklappt – bitte einmal aufheizen (Heizstab, Kessel oder Holzofen)."
             )
         if kind == "oil_refill":
             return "Tank befüllt", f"Es wurden etwa {data.get('litres')} Liter Heizöl nachgefüllt."

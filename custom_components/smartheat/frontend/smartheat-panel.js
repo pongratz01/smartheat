@@ -1201,16 +1201,22 @@ class SmartHeatPanel extends HTMLElement {
       </div></div>
 
       <div class="card"><span class="h2">Speicher im Heizschrank</span>
-      <p class="hint">Mit einem Sensor oben und einem unten weiß SmartHeat, wie viel Wärme im Speicher steckt, steuert den Heizstab danach, warnt bei knappem Warmwasser und kümmert sich um den Legionellenschutz.</p>
+      <p class="hint">Mit einem Sensor oben und einem unten weiß SmartHeat, wie viel Wärme im Speicher steckt, steuert den Heizstab danach und warnt, wenn das Warmwasser knapp wird.</p>
       <div class="rows">
         ${sel("storage_top_entity", "Temperatur oben", "", isSensor("temperature"))}
         ${sel("storage_bottom_entity", "Temperatur unten", "", isSensor("temperature"))}
         ${s.storage_top_entity || s.storage_bottom_entity ? `
-        ${n("storage_volume", "Inhalt", "Für die Berechnung der gespeicherten Wärme", "Liter", 'min="30" max="3000" step="10"')}
-        <span class="lbl">Art des Speichers</span><select data-act="gset" data-k="storage_type"><option value="dhw" ${s.storage_type === "dhw" ? "selected" : ""}>Warmwasser (Trinkwasser)</option><option value="buffer" ${s.storage_type === "buffer" ? "selected" : ""}>Pufferspeicher (Heizwasser)</option></select>
-        ${s.storage_type === "dhw" ? `${n("hot_water_min", "„Warmwasser wird knapp“ unter", "Gemessen oben", "°C", 'min="30" max="60"')}
-          ${sw("legionella_enabled", "Legionellenschutz", "Einmal pro Woche auf 60 °C – bevorzugt mit Sonnenstrom über den Heizstab. Klappt es nicht, kommt ein Hinweis.")}
-          ${s.legionella_enabled ? n("legionella_days", "Mindestens alle", "", "Tage", 'min="1" max="14"') : ""}` : ""}` : ""}
+        ${n("storage_volume", "Inhalt", "Olymp HS220: 220 Liter", "Liter", 'min="30" max="3000" step="10"')}
+        <span class="lbl">Art des Speichers</span><select data-act="gset" data-k="storage_type">
+          <option value="combi" ${s.storage_type === "combi" ? "selected" : ""}>Pufferspeicher mit Warmwasser-Wärmetauscher</option>
+          <option value="buffer" ${s.storage_type === "buffer" ? "selected" : ""}>Pufferspeicher (nur Heizwasser)</option>
+          <option value="dhw" ${s.storage_type === "dhw" ? "selected" : ""}>Warmwasserspeicher (Trinkwasser im Speicher)</option></select>
+        ${s.storage_type !== "buffer" ? n("hot_water_min", "„Warmwasser wird knapp“ unter", s.storage_type === "combi" ? "Gemessen oben im Puffer – aus dem Wärmetauscher kommt das Wasser etwas kühler" : "Gemessen oben", "°C", 'min="30" max="65"') : ""}
+        ${s.storage_type === "dhw" ? `${sw("legionella_enabled", "Legionellenschutz", "Einmal pro Woche auf 60 °C – bevorzugt mit Sonnenstrom über den Heizstab. Klappt es nicht, kommt ein Hinweis.")}
+          ${s.legionella_enabled ? n("legionella_days", "Mindestens alle", "", "Tage", 'min="1" max="14"') : ""}` : ""}
+        ${s.storage_type === "combi" ? `<span class="lbl">Legionellenschutz<small>Nicht nötig: Das Trinkwasser fließt nur durch den Wärmetauscher und wird nicht im Speicher bevorratet.</small></span><span class="sub">–</span>` : ""}
+        ${sel("wood_entity", "Holz- und Kohleofen", "Optional: Pumpe (Schalter oder Leistung) oder Vorlauftemperatur des Ofens. Dann weiß SmartHeat, ob Öl oder Holz den Speicher lädt – Holztage zählen nicht in den Ölverbrauch je Gradtag.", (e) => /^(switch|binary_sensor|input_boolean)\./.test(e) || isSensor("power")(e) || isSensor("temperature")(e), "nicht vorhanden")}
+        ${(() => { const st = s.wood_entity && this.hass.states[s.wood_entity]; if (!st || !s.wood_entity.startsWith("sensor.")) return ""; const temp = st.attributes.device_class === "temperature" || /°/.test(st.attributes.unit_of_measurement || ""); return temp ? n("wood_temp_min", "Ofen läuft ab", "Vorlauftemperatur", "°C", 'min="25" max="90"') : n("wood_power_min", "Ofen läuft ab", "Leistung der Pumpe", "W", 'min="1" max="500"'); })()}` : ""}
       </div></div>
 
       <div class="card"><span class="h2">Sonnenstrom zum Heizen</span>
@@ -1302,9 +1308,9 @@ class SmartHeatPanel extends HTMLElement {
           <div style="position:absolute;bottom:18%;width:100%;text-align:center;font-weight:500">${num(sto.bottom)}°</div>
         </div>
         <div class="kv" style="flex:1;min-width:260px">
-          <div><div class="k">Wärme im Speicher</div><div class="v">${sto.kwh != null ? num(sto.kwh) + " kWh" : "–"}</div><div class="sub">bei ${s.storage_volume} l</div></div>
-          <div><div class="k">Gerade</div><div class="v ${sto.charging ? "heat" : ""}">${sto.charging ? "Kessel lädt" : this.status.house.pv && this.status.house.pv.rod_on ? "Heizstab heizt" : "Ruhe"}</div><div class="sub">${sto.charging ? "Temperatur steigt ohne Heizstab (geschätzt)" : ""}</div></div>
-          <div><div class="k">Heute geladen</div><div class="v">${minutesText(sto.boiler_min_today)}</div><div class="sub">vom Kessel (geschätzt) · Heizstab ${minutesText(sto.rod_min_today)}</div></div>
+          <div><div class="k">Wärme im Speicher</div><div class="v">${sto.kwh != null ? num(sto.kwh) + " kWh" : "–"}</div><div class="sub">bei ${s.storage_volume} l${sto.type === "combi" ? " · Heizung und Warmwasser" : ""}</div></div>
+          <div><div class="k">Gerade</div><div class="v ${sto.charging || sto.wood_on ? "heat" : ""}">${sto.wood_on ? "Holzofen heizt" : sto.charging ? (sto.wood_configured ? "Ölkessel lädt" : "Heizung lädt") : this.status.house.pv && this.status.house.pv.rod_on ? "Heizstab heizt" : "Ruhe"}</div><div class="sub">${sto.wood_on ? "" : sto.charging ? (sto.wood_configured ? "Temperatur steigt ohne Heizstab und Holzofen (geschätzt)" : "Ölkessel oder Holzofen – Temperatur steigt ohne Heizstab (geschätzt)") : ""}</div></div>
+          <div><div class="k">Heute geladen</div><div class="v">${minutesText(sto.boiler_min_today)}</div><div class="sub">${sto.wood_configured ? "vom Ölkessel" : "von der Heizung"} (geschätzt) · Heizstab ${minutesText(sto.rod_min_today)}${sto.wood_configured ? ` · Holzofen ${minutesText(sto.wood_min_today)}` : ""}</div></div>
           ${sto.type === "dhw" && s.legionella_enabled ? `<div><div class="k">Legionellenschutz</div><div class="v ${sto.legionella_due ? "warnc" : "ok"}">${sto.legionella_due ? "fällig" : "erledigt"}</div><div class="sub">zuletzt ≥ ${s.legionella_temp} °C: ${last}</div></div>` : ""}
         </div>
       </div>

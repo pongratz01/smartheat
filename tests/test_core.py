@@ -228,3 +228,9 @@ def test_storage_helpers():
     assert res[-1] and not res[1]
     assert not ChargeDetector().add(t, 40, True)
     assert legionella_due(None, t) and not legionella_due(t - timedelta(days=2), t)
+
+
+def test_litres_per_hdd_skips_wood_days():
+    from custom_components.smartheat.energy import litres_per_hdd
+    days = {"2026-11-01": {"oil": 10, "hdd": 10}, "2026-11-02": {"oil": 1, "hdd": 10, "wood_min": 300}}
+    assert litres_per_hdd(days) == 1.0

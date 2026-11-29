@@ -96,8 +96,11 @@ DEFAULT_SETTINGS = {
     # hot water / buffer tank
     "storage_top_entity": "",
     "storage_bottom_entity": "",
-    "storage_volume": 200,         # litres
-    "storage_type": "dhw",         # dhw (drinking hot water) | buffer
+    "storage_volume": 220,         # litres (Olymp HS220: 220 l buffer)
+    "storage_type": "combi",       # combi (buffer + hot water exchanger) | dhw (drinking water) | buffer
+    "wood_entity": "",             # optional: wood/coal stove (pump switch, power or flow temperature)
+    "wood_power_min": 10,          # W – pump power above this = stove running
+    "wood_temp_min": 50,           # °C – stove flow temperature above this = stove running
     "hot_water_min": 45,           # °C at the top – below: "hot water running low"
     "legionella_enabled": True,
     "legionella_temp": 60,

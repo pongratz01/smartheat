@@ -663,7 +663,7 @@ async def test_storage_tank(hass, setup, freezer):
     hass.states.async_set("switch.heizstab", "off")
     await mgr.async_save_settings({
         "storage_top_entity": "sensor.speicher_oben", "storage_bottom_entity": "sensor.speicher_unten",
-        "storage_volume": 200, "rod_entity": "switch.heizstab", "rod_max_temp": 55,
+        "storage_volume": 200, "storage_type": "dhw", "rod_entity": "switch.heizstab", "rod_max_temp": 55,
         "notify_targets": [{"service": "mobile_app_x", "events": ["hot_water_low"]}],
         "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
     st = mgr.storage
@@ -692,6 +692,38 @@ async def test_storage_tank(hass, setup, freezer):
     hass.states.async_set("sensor.speicher_oben", "41", {"unit_of_measurement": "°C"})
     await tick()
     assert any("Warmwasser" in n["title"] for n in notes)
+
+
+async def test_buffer_with_exchanger_and_wood_stove(hass, setup, freezer):
+    """Olymp HS220: buffer + hot water exchanger, wood stove with pump next to it."""
+    mgr = hass.data[DOMAIN]["manager"]
+    hass.states.async_set("sensor.speicher_oben", "50", {"unit_of_measurement": "°C"})
+    hass.states.async_set("sensor.speicher_unten", "30", {"unit_of_measurement": "°C"})
+    hass.states.async_set("sensor.holzofen_pumpe", "0", {"unit_of_measurement": "W", "device_class": "power"})
+    await mgr.async_save_settings({
+        "storage_top_entity": "sensor.speicher_oben", "storage_bottom_entity": "sensor.speicher_unten",
+        "wood_entity": "sensor.holzofen_pumpe", "notify_presence": False})
+    st = mgr.storage
+    assert mgr.store.settings["storage_type"] == "combi" and mgr.store.settings["storage_volume"] == 220
+    assert not st.legionella_due()          # drinking water only flows through the exchanger
+    assert st.has_hot_water and not st.wood_active()
+    hass.states.async_set("sensor.holzofen_pumpe", "45", {"unit_of_measurement": "W", "device_class": "power"})
+
+    async def tick(n=1):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+    for top, bottom in [(50, 30), (51, 31), (52, 33), (53, 34), (55, 36)]:
+        hass.states.async_set("sensor.speicher_oben", str(top), {"unit_of_measurement": "°C"})
+        hass.states.async_set("sensor.speicher_unten", str(bottom), {"unit_of_measurement": "°C"})
+        await tick(3)
+    s = mgr.house_status()["storage"]
+    assert s["wood_on"] and s["wood_min_today"] >= 15
+    assert s["boiler_min_today"] == 0       # charging is credited to the wood stove, not oil
+    # a flow temperature sensor works as well
+    hass.states.async_set("sensor.holzofen_pumpe", "35", {"unit_of_measurement": "°C", "device_class": "temperature"})
+    assert not st.wood_active()
 
 
 async def test_house_entities_exist_right_after_start(hass, setup):

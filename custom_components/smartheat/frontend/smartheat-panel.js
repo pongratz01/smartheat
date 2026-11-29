@@ -2,7 +2,7 @@
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_LABEL = { mon: "Mo", tue: "Di", wed: "Mi", thu: "Do", fri: "Fr", sat: "Sa", sun: "So" };
 const DAY_LONG = { mon: "Montag", tue: "Dienstag", wed: "Mittwoch", thu: "Donnerstag", fri: "Freitag", sat: "Samstag", sun: "Sonntag" };
-const KIND_LABEL = { sonoff_trvzb: "Sonoff TRVZB", aqara_e1: "Aqara E1", tado: "Tado", generic: "Anderes Thermostat" };
+const KIND_LABEL = { sonoff_trvzb: "Sonoff TRVZB", aqara_e1: "Aqara E1", tado: "Tado über die Cloud (V1, V2, V3, V3+)", tado_local: "Tado lokal (HomeKit V3/V3+, Matter tado X)", generic: "Anderes Thermostat" };
 const DEFAULT_DAY = [{ start: "00:00", temp: 17 }, { start: "06:00", temp: 21 }, { start: "22:00", temp: 17 }];
 const DEFAULT_SCHEDULE = () => Object.fromEntries(DAYS.map((d) => [d, DEFAULT_DAY.map((p) => ({ ...p }))]));
 const ICON = {
@@ -176,6 +176,8 @@ button { font:inherit; color:inherit; }
 .plog > div { display:grid; grid-template-columns:150px 1fr auto; gap:12px; padding:6px 0; border-bottom:1px solid var(--line); }
 .plog .warnc { color:var(--warn, #f57c00); }
 @media (max-width: 700px) { .plog > div { grid-template-columns:1fr; gap:0; } }
+.news { border-left:4px solid var(--accent, var(--primary-color)); margin-bottom:14px; }
+.news ul { margin:8px 0 0; padding-left:20px; line-height:1.55; }
 .tabs { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0 16px; }
 .tabs button { border:1px solid var(--line); background:var(--card); padding:8px 16px; border-radius:999px; cursor:pointer; color:var(--ink2); white-space:nowrap; }
 .tabs button.on { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
@@ -542,6 +544,7 @@ class SmartHeatPanel extends HTMLElement {
     if (h.heating_minutes_today) chips.push(`<span class="chip">${icon("clock")} Heute ${minutesText(h.heating_minutes_today)} Heizzeit</span>`);
     return `<p class="greet">${this.greeting()}! ${ids.length ? "So sieht es bei dir zu Hause aus." : ""}</p>
       <div class="chips">${chips.join("")}</div>
+      ${this._whatsNew()}
       ${this._notes()}
       ${ids.length ? this._floorsHtml(ids)
         : `<div class="card"><div class="h2">Willkommen bei SmartHeat</div><p class="sub">Unter <b>Einstellungen → Räume</b> findest du die Räume aus Home Assistant und richtest sie mit einem Klick ein. Thermostate und Fenstersensoren werden automatisch erkannt.</p>${this.isAdmin ? `<button class="btn" data-act="nav" data-view="settings">Räume einrichten</button>` : ""}</div>`}`;
@@ -554,6 +557,18 @@ class SmartHeatPanel extends HTMLElement {
       ${f.floor_id && this.isAdmin ? `<button class="pill" data-act="floorboost" data-floor="${esc(f.floor_id)}">${icon("flame", 14)} Etage Boost</button>
       <button class="pill" data-act="floorreset" data-floor="${esc(f.floor_id)}">Etage zum Plan</button>` : ""}</div>
       <div class="grid">${f.rooms.filter((r) => ids.includes(r)).map((id) => this._roomCard(id)).join("")}</div>`).join("");
+  }
+
+  _whatsNew() {
+    const w = this.config.whats_new;
+    if (!w || !w.items || !w.items.length) return "";
+    let seen = null;
+    try { seen = localStorage.getItem("smartheat-seen-version"); } catch (e) { return ""; }
+    if (seen === w.version) return "";
+    const md = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+    return `<div class="card news"><div style="display:flex;align-items:center;gap:10px"><span class="h2" style="flex:1">Neu in Version ${esc(w.version)}</span>
+      <button class="btn ghost" data-act="seennews" data-v="${esc(w.version)}">Gelesen</button></div>
+      <ul>${w.items.map((i) => `<li>${md(i)}</li>`).join("")}</ul></div>`;
   }
 
   _notes() {
@@ -591,6 +606,7 @@ class SmartHeatPanel extends HTMLElement {
     if (h.storage && h.storage.configured && h.storage.hot_water_low) notes.push(["warn", "drop", "Warmwasser wird knapp", `Oben im Speicher nur noch ${deg(h.storage.top)}.`, null]);
     if (h.storage && h.storage.configured && h.storage.legionella_due && this.config.settings.legionella_enabled && this.config.settings.storage_type === "dhw" && h.storage.last_hot) notes.push(["blue", "sun", "Legionellenschutz steht an", "Der Speicher soll diese Woche einmal auf 60 °C – SmartHeat nutzt dafür den nächsten Sonnenstrom.", null]);
     for (const id of h.rain_rooms || []) notes.push(["warn", "rain", `${this.area(id).name}: Fenster offen – es regnet`, "Bitte das Fenster schließen.", id]);
+    if (h.tado && h.tado.limited && !h.tado.auto_assist) notes.push(["warn", "alert", "Tado: Tageslimit fast erreicht", `SmartHeat hat heute ${h.tado.writes_today} von ${h.tado.budget} Befehlen an Tado geschickt und spart jetzt kleine Korrekturen ein.`]);
     if (h.season_advice === "start") notes.push(["warn", "flame", "Heizsaison einschalten?", "Die nächsten Tage werden kalt, die Heizsaison ist aber noch aus.", null, "seasonon"]);
     if (h.season_advice === "stop") notes.push(["sage", "sun", "Heizsaison beenden?", "Die nächsten Tage werden warm – die Heizung wird wohl nicht mehr gebraucht.", null, "seasonoff"]);
     if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
@@ -810,7 +826,8 @@ class SmartHeatPanel extends HTMLElement {
           <p class="hint" style="margin:4px 0 0">${t.external_sensor ? "Nicht nötig, solange die Raumtemperatur ans Thermostat gesendet wird." : "Alle 30 Minuten, wenn das Thermostat nicht heizt."}</p></div>` : ""}
         ${lt && lt.mismatch ? `<p class="warn" style="margin:8px 0 0">${icon("alert", 15)} ${esc(lt.mismatch)}</p>` : ""}
         ${lt && lt.heating_inferred ? `<p class="hint" style="margin:6px 0 0">Dieses Thermostat meldet nicht, ob es heizt. SmartHeat schätzt es aus Soll- und Ist-Temperatur des Thermostats${lt.heating ? " – gerade heizt es vermutlich." : "."}</p>` : ""}
-        ${t.kind === "tado" ? `<p class="hint" style="margin:8px 0 0">Tado-Thermostate bekommen nur bei echten Änderungen einen Befehl, damit das tägliche Tado-Limit reicht. Das Ersatzprogramm stellst du in der Tado-App ein.</p>` : ""}
+        ${t.kind === "tado" ? `<p class="hint" style="margin:8px 0 0">Tado über die Cloud: Tado erlaubt ohne Auto-Assist nur wenige Abfragen pro Tag. SmartHeat schickt deshalb nur echte Änderungen und spart kleine Korrekturen ein (Einstellungen → Allgemein → Tado). Das Ersatzprogramm stellst du in der Tado-App ein – am besten wie in SmartHeat.</p>` : ""}
+        ${t.kind === "tado_local" ? `<p class="hint" style="margin:8px 0 0">Tado lokal über HomeKit oder Matter: kein Tageslimit, SmartHeat regelt wie bei jedem anderen Thermostat.</p>` : ""}
         <details><summary>Erweitert</summary><div class="rows">
           <span class="lbl">Gerätetyp</span><select data-act="tset" data-i="${i}" data-k="kind">${this.config.kinds.map((k) => `<option value="${k}" ${t.kind === k ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select>
           <span class="lbl">Temperatur-Ausgleich<small>Wird auf die Wunschtemperatur dieses Thermostats aufgeschlagen</small></span><span><input type="number" step="0.5" min="-5" max="5" value="${t.offset || 0}" data-act="tset" data-i="${i}" data-k="offset"> °C</span>
@@ -1108,6 +1125,15 @@ class SmartHeatPanel extends HTMLElement {
           ${sw("cold_boost_enabled", "Ausgleich bei Kälte", "Bei Frost wirken Wände kühler – dann etwas wärmer heizen")}
           ${s.cold_boost_enabled ? `${n("cold_boost_below", "Wenn es draußen kälter ist als", "", "°C", 'step="1" min="-25" max="10"')}${n("cold_boost_delta", "dann wärmer um", "", "°C", 'step="0.5" min="0.5" max="3"')}` : ""}
         </div></div>
+${h.tado ? `<div class="card"><span class="h2">Tado</span>
+        <p class="hint">Deine Tado-Thermostate laufen über die Tado-Cloud (Generation V1 bis V3+). Seit 2026 erlaubt Tado ohne Auto-Assist-Abo nur rund 100 Anfragen pro Tag – dazu zählen die Abfragen der Tado-Integration und die Befehle von SmartHeat.</p>
+        <div class="rows">
+          ${sw("tado_auto_assist", "Ich habe Auto-Assist", "Dann sind bis zu 20.000 Anfragen pro Tag erlaubt und SmartHeat regelt Tado wie jedes andere Thermostat – inkl. früher schließen.")}
+          ${s.tado_auto_assist ? "" : n("tado_daily_writes", "Befehle pro Tag höchstens", "Kleine Korrekturen enden bei 70 %, Ein/Aus und Änderungen ab 1 °C dürfen das Limit voll nutzen.", "", 'min="5" max="200" step="5"')}
+          ${n("tado_poll_minutes", "Tado selbst abfragen alle", "0 = die Tado-Integration fragt selbst (alle 5 Minuten – zu oft ohne Auto-Assist). Wenn du hier z. B. 30 einträgst, schalte in den Systemoptionen der Tado-Integration das automatische Abfragen (Polling) aus.", "Minuten", 'min="0" max="240" step="5"')}
+        </div>
+        <p class="sub" style="margin-top:10px">Heute: ${h.tado.writes_today} Befehle von SmartHeat${h.tado.skipped_today ? `, ${h.tado.skipped_today} kleine Korrekturen eingespart` : ""}${h.tado.polls_today ? `, ${h.tado.polls_today} Abfragen` : ""} · Grenze ${h.tado.budget}</p>
+      </div>` : ""}
 <div class="card"><span class="h2">Raumklima</span><div class="rows" style="margin-top:12px">
         ${n("humidity_max", "Lüften empfehlen ab", "Kann je Raum unter „Raumklima“ angepasst werden", "% Luftfeuchtigkeit", 'min="40" max="85"')}
         <span class="lbl">Wie gut ist das Haus gedämmt?<small>Für die Schimmelwarnung: bei schlechter Dämmung werden Außenwände kälter</small></span>
@@ -1605,6 +1631,7 @@ class SmartHeatPanel extends HTMLElement {
         case "copyroom": { const src = this.config.rooms[el.value]; if (!src) break;
           if (!confirm(`Heizzeiten und Nachtruhe von „${this.area(el.value).name}“ übernehmen? Die bisherigen Zeiten dieses Raums werden ersetzt.`)) { el.value = ""; break; }
           this.change((x) => { x.schedule = clone(src.schedule); x.night_setback = clone(src.night_setback); }); this.toast("Übernommen – jetzt speichern."); break; }
+        case "seennews": try { localStorage.setItem("smartheat-seen-version", el.dataset.v); } catch (e) { /* ignore */ } this.render(); break;
         case "nodrop": this.status.rooms[el.dataset.room] = await this.ws("smartheat/dismiss_drop", { area_id: el.dataset.room }); this.toast("Alles klar – es wird weitergeheizt. 2 Stunden lang fragt SmartHeat hier nicht mehr nach."); this._live(); break;
         case "ovclear": this.status.rooms[el.dataset.room] = await this.ws("smartheat/override", { area_id: el.dataset.room, clear: true }); this._live(); break;
         case "enabled": this.change((x) => { x.enabled = el.checked; }); break;

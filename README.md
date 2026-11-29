@@ -1,7 +1,7 @@
 # SmartHeat – raumbasierte Heizungssteuerung für Home Assistant
 
 Custom Integration mit eigenem Panel „Heizung“ in der Seitenleiste und einer Dashboard-Karte.
-Unterstützt Sonoff TRVZB und Aqara E1 (über Zigbee2MQTT), Tado V3+ und jedes andere `climate`-Thermostat –
+Unterstützt Sonoff TRVZB und Aqara E1 (über Zigbee2MQTT), Tado (V1, V2, V3, V3+ über die Cloud, V3/V3+ über HomeKit, tado X über Matter) und jedes andere `climate`-Thermostat –
 dazu Klimaanlagen als Zusatzheizung mit Sonnenstrom, einen Heizstab und die Auswertung des Heizölverbrauchs.
 
 ## Funktionen
@@ -77,7 +77,8 @@ SmartHeat legt `custom_sentences/de/smartheat.yaml` an, z. B. „Mach das Bad wa
 
 ## Hinweise
 
-- **Tado V3+**: Cloud-API mit Tageslimit – besser zusätzlich über HomeKit Controller (lokal) einbinden.
+- **Tado V1/V2/V3/V3+ über die Cloud**: Seit 2026 Tageslimit (ohne Auto-Assist ca. 100 Anfragen). SmartHeat zählt seine Befehle, spart kleine Korrekturen ein und kann Tado in ruhigem Takt selbst abfragen. V3/V3+ lassen sich zusätzlich lokal über HomeKit einbinden, tado X über Matter – dann ohne Limit.
+- **Versionen**: Jede Version wird automatisch als GitHub-Release veröffentlicht (Änderungen in `custom_components/smartheat/CHANGELOG.md`).
 - **Aqara E1** meldet nicht, ob es heizt – SmartHeat schätzt es aus Soll/Ist.
 - **Sonoff TRVZB** mit Backup läuft im Modus `auto`.
 - **Benachrichtigungsgruppen**: unterstützt werden Gruppen aus der `configuration.yaml` (`notify: - platform: group`).

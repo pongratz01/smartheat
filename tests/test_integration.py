@@ -962,3 +962,38 @@ async def test_overshoot_brake_drop_dismiss_max_temp(hass, setup, freezer):
     room_temp(17.0)                                   # falls again within 2 h: no new pause
     await tick()
     assert not room.drop_active()
+
+
+async def test_tado_cloud_budget_and_schedule_fallback(hass, setup, freezer):
+    """tado V1/V2 (cloud): few commands per day, tado's own schedule is no manual change."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await mgr.async_save_settings({"tado_daily_writes": 10, "cloud_min_interval": 0})
+    cfg = _clean_room(hass, area.id, {"thermostats": [{"entity_id": "climate.bad_trv", "kind": "tado"}],
+                                      "schedule": flat, "night_setback": {"enabled": False}})
+    room = await mgr.async_save_room(area.id, cfg, push_schedule=False)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 21.0
+    st = mgr.house_status()["tado"]
+    assert st["thermostats"] == 1 and st["writes_today"] >= 1 and st["budget"] == 10
+
+    # tado's overlay ended: back on its app schedule (hvac "auto") -> re-asserted, no override
+    hass.states.async_set("climate.bad_trv", "auto", {**hass.states.get("climate.bad_trv").attributes, "temperature": 18.0})
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+    assert room.override is None
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 21.0
+
+    # budget used up: small corrections are skipped, big ones still go out (reserve)
+    mgr._tado_day()["n"] = 8
+    assert not mgr.tado_budget_allows(False, 1)
+    assert mgr.tado_budget_allows(True, 2)
+    mgr._tado_day()["n"] = 13
+    assert not mgr.tado_budget_allows(True, 1)
+    assert mgr.house_status()["tado"]["limited"]
+
+    # with Auto-Assist the limit is generous
+    await mgr.async_save_settings({"tado_auto_assist": True})
+    assert mgr.tado_budget() == 2000 and mgr.tado_budget_allows(False, 1)

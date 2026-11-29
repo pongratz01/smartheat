@@ -1,24 +1,38 @@
 name: Release
+# Creates a GitHub release "vX.Y.Z" automatically whenever the version in
+# manifest.json changes on main. HACS then shows real version numbers.
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+    paths: [custom_components/smartheat/manifest.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
-  zip:
+  release:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Version aus dem Tag in manifest.json übernehmen
+      - name: Version lesen
+        id: v
+        run: echo "version=$(python3 -c 'import json;print(json.load(open("custom_components/smartheat/manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
+      - name: Release anlegen (falls neu)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          python3 - "$VERSION" <<'PY'
-          import json, sys
-          p = "custom_components/smartheat/manifest.json"
-          m = json.load(open(p)); m["version"] = sys.argv[1]
-          json.dump(m, open(p, "w"), indent=2)
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon."
+            exit 0
+          fi
+          python3 - "$VERSION" > notes.md <<'PY'
+          import re, sys
+          text = open("custom_components/smartheat/CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(r"^## " + re.escape(sys.argv[1]) + r"\b.*?\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          print(m.group(1).strip() if m else "Siehe CHANGELOG.md")
           PY
-      - run: cd custom_components/smartheat && zip -r ../../smartheat.zip .
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: smartheat.zip
+          (cd custom_components/smartheat && zip -qr ../../smartheat.zip .)
+          gh release create "$TAG" smartheat.zip --title "SmartHeat ${VERSION}" --notes-file notes.md --target "$GITHUB_SHA"

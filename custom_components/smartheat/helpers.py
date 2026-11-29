@@ -11,6 +11,8 @@ from .const import (
     KIND_GENERIC,
     KIND_SONOFF,
     KIND_TADO,
+    KIND_TADO_LOCAL,
+    TADO_CLOUD_PLATFORMS,
     WINDOW_DEVICE_CLASSES,
 )
 
@@ -59,8 +61,11 @@ def detect_kind(hass: HomeAssistant, entity_id: str) -> tuple[str, str | None]:
         return KIND_SONOFF, z2m_name
     if "srts-a01" in text or "agl001" in text or "radiator thermostat e1" in text:
         return KIND_AQARA, z2m_name
-    if platform == "tado" or "tado" in text:
+    if platform in TADO_CLOUD_PLATFORMS:
         return KIND_TADO, None
+    if "tado" in text:
+        # V3/V3+ through HomeKit, tado X through Matter: local, no tado request limit
+        return KIND_TADO_LOCAL, None
     return KIND_GENERIC, z2m_name
 
 

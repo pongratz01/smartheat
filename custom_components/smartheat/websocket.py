@@ -43,6 +43,7 @@ def ws_config(hass, connection, msg):
         "notify_info": m.notifier.info(),
         "assist": hass.data[DOMAIN].get("assist"),
         "version": VERSION,
+        "whats_new": getattr(m, "whats_new", None),
         "backup_kinds": BACKUP_KINDS, "default_settings": DEFAULT_SETTINGS,
     })
 

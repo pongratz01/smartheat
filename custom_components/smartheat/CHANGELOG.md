@@ -1,0 +1,33 @@
+# SmartHeat – Änderungen
+
+## 0.12.0
+- **Echte Versionsnummern:** Jede neue Version erscheint als Release auf GitHub – HACS zeigt jetzt z. B. „v0.12.0“ statt einer Commit-Nummer, mit diesen Versionshinweisen.
+- **Tado für alle Generationen:** V1, V2, V3 und V3+ über die Tado-Cloud sowie lokal (V3/V3+ über HomeKit, tado X über Matter) werden erkannt.
+- **Tado-Tageslimit:** Ohne Auto-Assist erlaubt Tado nur rund 100 Anfragen pro Tag. SmartHeat zählt seine Befehle, spart kleine Korrekturen ein und kann Tado in ruhigem Takt selbst abfragen.
+- Tado kehrt nach einer Änderung zu seinem eigenen App-Zeitplan zurück – das gilt nicht mehr als „von Hand verstellt“.
+- **Was ist neu:** Nach einem Update zeigt SmartHeat einmal kurz, was sich geändert hat.
+
+## 0.11.0
+- Jeder Raum lernt, wie stark sein Heizkörper nachheizt, und schließt das Ventil entsprechend früher – gegen Überheizen.
+- Höchsttemperatur je Raum (auch für Boost, Drehen am Thermostat, Sonnenstrom).
+- Knopf „Kein Fenster offen“ beendet die Pause nach einem Temperatursturz.
+- Statistik „Nicht zu warm“; Anwesenheits-Verlauf immer sichtbar.
+
+## 0.10.1
+- Behoben: Thermostate standen nach dem Heimkommen auf „von Hand“ (verspätete Zigbee-Meldungen, Aqara-Ersatzzeitplan).
+- Behoben: „Zurück zum Plan“ hatte manchmal keine Wirkung.
+- Behoben: Anwesenheit sprang hin und her („Niemand zu Hause“/„Willkommen zurück“).
+
+## 0.10.0
+- Einstellungen in Tabs mit Suche.
+- Regenwarnung bei offenem Fenster, Vorschlag zum Ein-/Ausschalten der Heizsaison, Ölprognose aus der Wettervorhersage.
+
+## 0.9.1
+- Pufferspeicher mit Warmwasser-Wärmetauscher (Olymp HS220), optionaler Holz-/Kohleofen.
+
+## 0.9.0
+- Speicher mit zwei Temperaturfühlern (oben/unten): Wärmeinhalt, Heizstab-Grenzen, Warmwasser-Warnung.
+- Behoben: Haus-Sensoren konnten direkt nach dem Start ausfallen.
+
+## 0.8.0
+- Erste Version auf GitHub: Heizöl (Oilfox), Sonnenstrom (Heizstab, Klimaanlagen), Profile, Etagen, Sprachsteuerung, Sicherung und vieles mehr.

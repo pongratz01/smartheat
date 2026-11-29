@@ -292,6 +292,12 @@ class RoomController:
         old, new = event.data.get("old_state"), event.data.get("new_state")
         if not old or not new or not self.decision or not self.decision.control:
             return
+        therm = next((t for t in self.cfg.get("thermostats", []) if t["entity_id"] == new.entity_id), {})
+        if therm.get("kind") in (KIND_TADO, "tado_local") and new.state == "auto" and old.state != "auto":
+            # the tado overlay ended and tado follows its own app schedule again: not a person
+            _LOGGER.debug("%s: %s back on the tado schedule – re-asserting", self.area_id, new.entity_id)
+            self._reassert(new.entity_id)
+            return
         new_t, old_t = new.attributes.get("temperature"), old.attributes.get("temperature")
         if new_t is None or new_t == old_t or new.state == "off":
             return
@@ -911,6 +917,11 @@ class RoomController:
             return "heat"
         return next((m for m in modes if m != "off"), "heat")
 
+    @staticmethod
+    def _is_cloud(therm: dict, state) -> bool:
+        return therm.get("kind") == KIND_TADO or str(
+            state.attributes.get("attribution", "")).lower().startswith("data provided by tado")
+
     async def _apply(self, therm: dict, decision: Decision, now: datetime, force: bool = False) -> None:
         eid = therm["entity_id"]
         state = self.hass.states.get(eid)
@@ -919,10 +930,14 @@ class RoomController:
         ts = self.tstates.setdefault(eid, ThermostatState())
         hvac = self._target_hvac(therm, state, decision)
         temp = None
+        is_cloud = self._is_cloud(therm, state)
+        # every tado cloud command counts against tado's small daily limit: closing early
+        # costs two commands per cycle, so only with Auto-Assist
+        thrifty = is_cloud and not self.settings.get("tado_auto_assist")
         if therm.get("schedule") and decision.reason in ("schedule", "night"):
             own = scheduled_state(therm["schedule"], self.cfg.get("night_setback"), now, self.manager.day_remap)
             decision = Decision(decision.control, decision.hvac, own.temp, decision.reason, own.next_change)
-        if hvac != "off" and decision.temp is not None and self._brake and self.current_temperature is not None:
+        if hvac != "off" and decision.temp is not None and self._brake and not thrifty and self.current_temperature is not None:
             # almost warm: close the valve now, the radiator keeps heating for a while
             decision = Decision(decision.control, decision.hvac,
                                 brake_setpoint(self.current_temperature, decision.temp,
@@ -948,10 +963,16 @@ class RoomController:
             ts.mismatch_since = now
         if same_as_sent and not force and ts.sent_at:
             # Sent before but the device does not report it: resend after a while.
-            if now - ts.sent_at < timedelta(minutes=float(self.settings["resync_minutes"])):
+            resync = float(self.settings["resync_minutes"])
+            if thrifty:
+                resync = max(resync, 60.0)   # cloud state arrives late anyway
+            if now - ts.sent_at < timedelta(minutes=resync):
                 return
-
-        is_cloud = therm.get("kind") == KIND_TADO or state.attributes.get("attribution", "").lower().startswith("data provided by tado")
+        if is_cloud:
+            important = actual_hvac != hvac or temp is None or actual_temp is None or abs(float(actual_temp) - temp) >= 1.0
+            calls = (1 if actual_hvac != hvac else 0) + (1 if temp is not None else 0)
+            if not self.manager.tado_budget_allows(important, calls):
+                return
         min_interval = float(self.settings["cloud_min_interval"]) if is_cloud else 0
         if min_interval and ts.sent_at and (now - ts.sent_at).total_seconds() < min_interval:
             if ts.pending_handle is None:
@@ -967,6 +988,8 @@ class RoomController:
 
         ts.hvac, ts.temp, ts.sent_at = hvac, temp, now
         ts.remember(now, temp)
+        if is_cloud:
+            self.manager.tado_count((1 if actual_hvac != hvac else 0) + (1 if temp is not None else 0))
         try:
             if actual_hvac != hvac:
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": hvac})

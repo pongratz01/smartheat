@@ -16,9 +16,12 @@ PANEL_JS = "smartheat-panel.js"
 
 KIND_SONOFF = "sonoff_trvzb"
 KIND_AQARA = "aqara_e1"
-KIND_TADO = "tado"
+KIND_TADO = "tado"              # cloud: official integration (V1, V2, V3, V3+) or tado X cloud add-ons
+KIND_TADO_LOCAL = "tado_local"  # local: V3/V3+ via HomeKit, tado X via Matter – no daily limit
 KIND_GENERIC = "generic"
-KINDS = [KIND_SONOFF, KIND_AQARA, KIND_TADO, KIND_GENERIC]
+KINDS = [KIND_SONOFF, KIND_AQARA, KIND_TADO, KIND_TADO_LOCAL, KIND_GENERIC]
+# integrations that talk to the tado cloud (daily request limit since 2026)
+TADO_CLOUD_PLATFORMS = {"tado", "tado_x", "tado_hijack", "tado_ce"}
 BACKUP_KINDS = [KIND_SONOFF, KIND_AQARA]
 
 WINDOW_DEVICE_CLASSES = {"window", "door", "opening", "garage_door"}
@@ -32,6 +35,10 @@ DEFAULT_SETTINGS = {
     "manual_override_minutes": 120,
     "cloud_min_interval": 120,     # seconds between commands to cloud devices (tado)
     "resync_minutes": 15,          # resend if a thermostat drifted from the target
+    # tado cloud (V1/V2/V3/V3+ through the official integration): daily request limit
+    "tado_auto_assist": False,     # with Auto-Assist tado allows far more requests
+    "tado_daily_writes": 40,       # SmartHeat commands per day to all tado cloud thermostats
+    "tado_poll_minutes": 0,        # 0 = tado integration polls itself; >0 = SmartHeat refreshes
     # outdoor
     "weather_entity": "",          # "" = first weather.* entity
     "outdoor_temp_entity": "",     # optional sensor, preferred over weather

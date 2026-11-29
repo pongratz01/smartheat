@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -169,6 +170,64 @@ class SmartHeatManager:
             if self.returning:
                 data.update(name=self.returning.name, eta=self.returning.eta_minutes)
             self.async_fire_event(self.presence, None, **data)
+
+    # ------------------------------------------------------------ tado cloud
+    def _tado_day(self) -> dict:
+        today = dt_util.now().date().isoformat()
+        d = self.store.runtime.get("tado_writes")
+        if not d or d.get("date") != today:
+            d = {"date": today, "n": 0, "skipped": 0, "polls": 0}
+            self.store.runtime["tado_writes"] = d
+        return d
+
+    def tado_budget(self) -> int:
+        s = self.store.settings
+        return 2000 if s.get("tado_auto_assist") else int(s.get("tado_daily_writes", 40))
+
+    def tado_budget_allows(self, important: bool, calls: int) -> bool:
+        """Small changes stop at 70 % of the daily budget, important ones (on/off,
+        ≥ 1 °C) may use it fully and a reserve of 25 % on top."""
+        d = self._tado_day()
+        budget = self.tado_budget()
+        limit = budget * 1.25 if important else budget * 0.7
+        if d["n"] + calls > limit:
+            d["skipped"] += 1
+            return False
+        return True
+
+    def tado_count(self, calls: int) -> None:
+        self._tado_day()["n"] += calls
+        self.store.async_delay_save_runtime()
+
+    def tado_cloud_entities(self) -> list[str]:
+        return [t["entity_id"] for r in self.rooms.values() for t in r.cfg.get("thermostats", [])
+                if t.get("kind") == "tado"]
+
+    async def _tado_poll(self, now: datetime) -> None:
+        """Optional: refresh tado data at a calm interval instead of the integration's 5 minutes."""
+        minutes = int(self.store.settings.get("tado_poll_minutes") or 0)
+        ents = self.tado_cloud_entities()
+        if minutes <= 0 or not ents:
+            return
+        last = self.store.runtime.get("tado_polled")
+        if last and now - dt_util.parse_datetime(last) < timedelta(minutes=minutes):
+            return
+        self.store.runtime["tado_polled"] = now.isoformat()
+        self._tado_day()["polls"] += 1
+        try:
+            await self.hass.services.async_call("homeassistant", "update_entity", {"entity_id": ents[:1]}, blocking=False)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("SmartHeat: tado refresh failed: %s", err)
+
+    def tado_status(self) -> dict | None:
+        ents = self.tado_cloud_entities()
+        if not ents:
+            return None
+        d = self._tado_day()
+        budget = self.tado_budget()
+        return {"thermostats": len(ents), "writes_today": d["n"], "skipped_today": d["skipped"],
+                "polls_today": d["polls"], "budget": budget, "auto_assist": bool(self.store.settings.get("tado_auto_assist")),
+                "limited": d["n"] >= budget * 0.7, "poll_minutes": int(self.store.settings.get("tado_poll_minutes") or 0)}
 
     def _log_presence(self, now: datetime, state: str, detail: str) -> None:
         log = self.store.runtime.setdefault("presence_log", [])
@@ -602,6 +661,7 @@ class SmartHeatManager:
             "profiles": self.store.settings.get("profiles") or ["Normal"],
             "sunny_today": sorted(self.sunny_hours),
             "outlook": self.outlook,
+            "tado": self.tado_status(),
             "season_advice": self.season_advice(),
             "raining": self.raining(),
             "rain_rooms": list(self.store.runtime.get("rain_warned", [])),
@@ -625,6 +685,7 @@ class SmartHeatManager:
 
     async def async_start(self) -> None:
         await self.store.async_load()
+        self.whats_new = await self.hass.async_add_executor_job(_read_whats_new)
         await self.async_update_free_days()
         self.outdoor_avg = self.store.runtime.get("outdoor_avg")
         self.update_outdoor()
@@ -671,6 +732,7 @@ class SmartHeatManager:
         for room in list(self.rooms.values()):
             await room.async_tick()
         self._check_rain()
+        await self._tado_poll(now)
         self._check_weekly_report(now)
         await self.notifier.async_flush()
         async_dispatcher_send(self.hass, SIGNAL_HOUSE)
@@ -769,6 +831,19 @@ class SmartHeatManager:
         await self.notifier.async_flush()
         for room in list(self.rooms.values()):
             await room.async_evaluate()
+
+
+def _read_whats_new() -> dict | None:
+    """First section of CHANGELOG.md: {"version", "items"}."""
+    try:
+        text = (Path(__file__).parent / "CHANGELOG.md").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    m = re.search(r"^## (\S+)\s*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    if not m:
+        return None
+    items = [line[2:].strip() for line in m.group(2).splitlines() if line.startswith("- ")]
+    return {"version": m.group(1), "items": items}
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

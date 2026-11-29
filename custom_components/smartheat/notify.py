@@ -1,0 +1,353 @@
+"""Push notifications to selected phones (notify.* services, e.g. the Companion App)."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
+
+try:
+    from homeassistant.components.notify.legacy import NOTIFY_SERVICES
+except ImportError:  # pragma: no cover
+    NOTIFY_SERVICES = "notify_services"
+
+from .schedule import parse_hm
+
+_LOGGER = logging.getLogger(__name__)
+
+# event type -> (setting key in target["events"], cooldown)
+EVENT_KINDS = {
+    "window_long": timedelta(0),            # once per opening (room controls that)
+    "ventilation_recommended": timedelta(hours=3),
+    "ventilation_done": timedelta(0),
+    "mould_risk": timedelta(hours=12),
+    "battery_low": timedelta(hours=24),
+    "offline": timedelta(hours=12),
+    "push_failed": timedelta(hours=6),
+    "returning": timedelta(hours=1),
+    "away": timedelta(hours=1),
+    "window_drop": timedelta(minutes=30),
+    "valve_exercise": timedelta(days=20),
+    "sensor_problem": timedelta(hours=24),
+    "no_heat": timedelta(hours=12),
+    "weekly_report": timedelta(days=5),
+    "oil_low": timedelta(days=7),
+    "oil_refill": timedelta(hours=12),
+}
+EVENT_LABELS = {
+    "window_long": "Fenster zu lange offen",
+    "ventilation_recommended": "Lüften empfohlen",
+    "ventilation_done": "Genug gelüftet",
+    "mould_risk": "Schimmelgefahr",
+    "battery_low": "Batterie fast leer",
+    "offline": "Thermostat nicht erreichbar",
+    "push_failed": "Heizzeiten nicht übertragen",
+    "away": "Niemand zu Hause – Heizung abgesenkt",
+    "returning": "Rückkehr erkannt – Heizung startet",
+    "window_drop": "Fenster vermutlich offen (Temperatursturz)",
+    "valve_exercise": "Ventilschutz läuft",
+    "sensor_problem": "Sensor-Problem",
+    "no_heat": "Heizkörper wird nicht warm",
+    "weekly_report": "Wochenbericht",
+    "oil_low": "Heizöl wird knapp",
+    "oil_refill": "Tank befüllt",
+}
+WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
+# Delivered to everybody, also when away (they concern the absent people themselves)
+ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill"}
+# Pointless later – only for people at home right now
+NO_QUEUE = {"valve_exercise"}
+# Everything else goes to people at home; others get it on arrival if still unresolved.
+# Special: "window_long" goes to everybody if nobody is home.
+DEFAULT_EVENTS = ["window_long", "ventilation_recommended", "ventilation_done", "mould_risk", "battery_low", "offline",
+                  "push_failed", "sensor_problem", "no_heat"]
+
+
+def _fmt(v) -> str:
+    return f"{float(v):.1f}".replace(".", ",")
+
+
+class Notifier:
+    def __init__(self, hass: HomeAssistant, manager) -> None:
+        self.hass = hass
+        self.manager = manager
+        self._last: dict[tuple, datetime] = {}
+
+    @property
+    def settings(self) -> dict:
+        return self.manager.store.settings
+
+    def _room(self, area_id: str | None) -> str:
+        if not area_id:
+            return ""
+        area = ar.async_get(self.hass).async_get_area(area_id)
+        return area.name if area else area_id
+
+    def message(self, kind: str, area_id: str | None, data: dict) -> tuple[str, str] | None:
+        room = self._room(area_id)
+        if kind == "window_long":
+            return f"{room}: Fenster offen", f"Das Fenster ist seit {data.get('minutes')} Minuten offen. Bitte wieder schließen."
+        if kind == "ventilation_recommended":
+            return f"{room}: Bitte lüften", f"Luftfeuchtigkeit {round(data.get('humidity', 0))} % – am besten {data.get('minutes')} Minuten stoßlüften."
+        if kind == "ventilation_done":
+            return f"{room}: Genug gelüftet", "Du kannst das Fenster wieder schließen."
+        if kind == "mould_risk":
+            return f"{room}: Schimmelgefahr", f"An kalten Wandstellen liegt die Feuchte bei etwa {data.get('surface_rh')} %. Lüften und den Raum nicht auskühlen lassen."
+        if kind == "battery_low":
+            return f"{room}: Batterie fast leer", f"{data.get('name')} hat nur noch {data.get('battery')} % Batterie."
+        if kind == "offline":
+            return f"{room}: Thermostat nicht erreichbar", f"{data.get('name')} meldet sich seit über einer Stunde nicht."
+        if kind == "push_failed":
+            return f"{room}: Heizzeiten nicht übertragen", f"{data.get('name')}: {data.get('message')}"
+        if kind == "sensor_problem":
+            extra = " SmartHeat nutzt bis dahin die Temperatur des Thermostats." if data.get("role") == "temperature" and data.get("problem") in ("unavailable", "stale", "implausible") else ""
+            return f"{room}: {data.get('role_label', 'Sensor')} prüfen", f"{data.get('name')} {data.get('text')}.{extra}"
+        if kind == "no_heat":
+            return f"{room}: Heizkörper wird nicht warm", (
+                f"Das Thermostat heizt seit {data.get('minutes')} Minuten, aber der Raum bleibt bei {_fmt(data.get('temp', 0))} °C. "
+                "Läuft die Heizung (Kessel/Wärmepumpe)? Ventil fest oder Luft im Heizkörper?"
+            )
+        if kind == "oil_low":
+            days = data.get("days")
+            reach = f" – reicht bei diesem Wetter noch etwa {days} Tage" if days else ""
+            return "Heizöl wird knapp", f"Noch etwa {data.get('litres')} Liter im Tank{reach}. Zeit zum Bestellen."
+        if kind == "oil_refill":
+            return "Tank befüllt", f"Es wurden etwa {data.get('litres')} Liter Heizöl nachgefüllt."
+        if kind == "weekly_report":
+            return "Heizung – Wochenbericht", data.get("text", "")
+        if kind == "valve_exercise":
+            return "Ventilschutz", f"Alle Thermostate öffnen für {round(data.get('minutes', 5))} Minuten ganz und schließen danach wieder, damit die Ventile nicht festsitzen."
+        if kind == "window_drop":
+            return f"{room}: Fenster offen?", f"Die Temperatur ist plötzlich um {_fmt(data.get('drop', 1))} °C gefallen – die Heizung macht kurz Pause."
+        if kind == "away":
+            return "Niemand zu Hause", f"Die Heizung wurde auf höchstens {_fmt(data.get('temp', 17))} °C abgesenkt."
+        if kind == "returning":
+            eta = data.get("eta")
+            when = f" – Ankunft in etwa {round(eta)} Minuten" if eta else ""
+            return "Willkommen zurück", f"{data.get('name')} ist auf dem Heimweg{when}. Die Heizung startet."
+        return None
+
+    def _quiet(self, now: datetime) -> bool:
+        start, end = self.settings.get("notify_quiet_start"), self.settings.get("notify_quiet_end")
+        if not start or not end:
+            return False
+        m = now.hour * 60 + now.minute
+        s, e = parse_hm(start), parse_hm(end)
+        if s == e:
+            return False
+        return s <= m < e if s < e else (m >= s or m < e)
+
+    # ------------------------------------------------------------ recipients
+    def group_members(self, service: str, _seen: set | None = None) -> list[str] | None:
+        """Member services of a notify group (recursive), None if it is no group."""
+        service = service.removeprefix("notify.")
+        groups = {}
+        for platform in (self.hass.data.get(NOTIFY_SERVICES) or {}).get("group", []):
+            name = getattr(platform, "_service_name", None)
+            if name:
+                groups[name] = platform
+        if service not in groups:
+            return None
+        seen = _seen or set()
+        if service in seen:
+            return []
+        seen.add(service)
+        out: list[str] = []
+        for ent in getattr(groups[service], "entities", []):
+            member = str(ent.get("action") or ent.get("service") or "").removeprefix("notify.")
+            if not member:
+                continue
+            sub = self.group_members(member, seen)
+            out.extend(sub if sub is not None else [member])
+        return list(dict.fromkeys(out))
+
+    def auto_person(self, service: str) -> str | None:
+        """Person whose Companion App registers this notify service."""
+        service = service.removeprefix("notify.")
+        if not service.startswith("mobile_app_"):
+            return None
+        ent_reg, dev_reg = er.async_get(self.hass), dr.async_get(self.hass)
+        for pid in self.hass.states.async_entity_ids("person"):
+            st = self.hass.states.get(pid)
+            for tracker in (st.attributes.get("device_trackers") or []) if st else []:
+                ent = ent_reg.async_get(tracker)
+                if not ent or ent.platform != "mobile_app" or not ent.device_id:
+                    continue
+                dev = dev_reg.async_get(ent.device_id)
+                if dev and f"mobile_app_{slugify(dev.name or '')}" == service:
+                    return pid
+        return None
+
+    def person_for(self, service: str) -> str | None:
+        service = service.removeprefix("notify.")
+        manual = (self.settings.get("notify_person_map") or {}).get(service)
+        if manual == "-":
+            return None              # explicitly "always deliver"
+        return manual or self.auto_person(service)
+
+    def is_home(self, person: str | None) -> bool | None:
+        if not person:
+            return None
+        st = self.hass.states.get(person)
+        return None if st is None else st.state == "home"
+
+    def recipients(self, kind: str) -> dict[str, list[str]]:
+        """device service -> names of the targets (devices/groups) it came from."""
+        out: dict[str, list[str]] = {}
+        for t in self.settings.get("notify_targets", []):
+            if kind not in t.get("events", DEFAULT_EVENTS):
+                continue
+            svc = t["service"].removeprefix("notify.")
+            members = self.group_members(svc)
+            for dev in (members if members is not None else [svc]):
+                out.setdefault(dev, []).append(svc)
+        return out
+
+    def info(self) -> dict:
+        """For the panel: what each notify service is and who it belongs to."""
+        services = sorted(self.hass.services.async_services().get("notify", {}).keys())
+        res = {}
+        for svc in services:
+            members = self.group_members(svc)
+            res[svc] = {
+                "group": members is not None,
+                "members": [
+                    {"service": m, "person": self.person_for(m), "home": self.is_home(self.person_for(m))}
+                    for m in (members or [])
+                ],
+                "person": None if members is not None else self.person_for(svc),
+                "auto_person": None if members is not None else self.auto_person(svc),
+                "home": None if members is not None else self.is_home(self.person_for(svc)),
+                "pending": len((self.manager.store.runtime.get("notify_queue") or {}).get(svc, {})),
+            }
+        return res
+
+    # ------------------------------------------------------------ sending
+    def _deliver_now(self, kind: str, person: str | None, nobody_home: bool, quiet: bool) -> str:
+        """'send', 'queue' or 'drop' for one device."""
+        if not self.settings.get("notify_presence", True) or person is None:
+            home = True
+        else:
+            home = self.is_home(person) is not False
+        if kind in ALWAYS_SEND:
+            return "send"
+        if kind == "window_long":
+            if home or nobody_home:
+                return "send"      # open window while nobody is home: tell everybody
+            return "queue"
+        if quiet:
+            return "drop" if kind in NO_QUEUE else "queue"
+        if home:
+            return "send"
+        return "drop" if kind in NO_QUEUE else "queue"
+
+    def _nobody_home(self) -> bool:
+        persons = self.hass.states.async_entity_ids("person")
+        return bool(persons) and not any((st := self.hass.states.get(p)) and st.state == "home" for p in persons)
+
+    async def async_handle(self, kind: str, area_id: str | None, data: dict) -> int:
+        """Deliver an event to everybody subscribed – now, or on arrival. Returns number sent."""
+        if kind not in EVENT_KINDS:
+            return 0
+        if kind in WINDOW_KINDS and not self.manager.season_active():
+            return 0  # outside the heating season open windows don't matter
+        devices = self.recipients(kind)
+        if not devices:
+            return 0
+        now = dt_util.now()
+        key = (kind, area_id, data.get("entity_id"))
+        cooldown = EVENT_KINDS[kind]
+        if cooldown and key in self._last and now - self._last[key] < cooldown:
+            return 0
+        msg = self.message(kind, area_id, data)
+        if not msg:
+            return 0
+        self._last[key] = now
+        title, text = msg
+        quiet = self._quiet(now) and kind != "window_long"
+        nobody = self._nobody_home()
+        sent = 0
+        for dev in devices:
+            action = self._deliver_now(kind, self.person_for(dev), nobody, quiet)
+            if action == "send":
+                if await self.async_send(dev, title, text, f"smartheat_{kind}_{area_id or 'house'}"):
+                    sent += 1
+            elif action == "queue":
+                self._enqueue(dev, kind, area_id, data, now)
+        return sent
+
+    def _enqueue(self, dev: str, kind: str, area_id: str | None, data: dict, now: datetime) -> None:
+        q = self.manager.store.runtime.setdefault("notify_queue", {}).setdefault(dev, {})
+        q[f"{kind}|{area_id}|{data.get('entity_id')}"] = {
+            "kind": kind, "area_id": area_id, "data": data, "created": now.isoformat(),
+        }
+        self.manager.store.async_delay_save_runtime()
+
+    async def async_flush(self) -> int:
+        """Deliver queued messages to people who are home now (and outside quiet hours)."""
+        queue = self.manager.store.runtime.get("notify_queue") or {}
+        if not queue:
+            return 0
+        now = dt_util.now()
+        quiet = self._quiet(now)
+        sent = 0
+        for dev in list(queue):
+            items = queue[dev]
+            for k in list(items):
+                item = items[k]
+                created = dt_util.parse_datetime(item["created"])
+                if (
+                    not created or now - created > timedelta(hours=24)
+                    or self.manager.notification_resolved(item["kind"], item["area_id"], item["data"])
+                ):
+                    del items[k]
+                    continue
+                person = self.person_for(dev)
+                home = person is None or self.is_home(person) is not False
+                if not home or (quiet and item["kind"] != "window_long"):
+                    continue
+                msg = self.message(item["kind"], item["area_id"], item["data"])
+                del items[k]
+                if not msg:
+                    continue
+                title, text = msg
+                text = f"{text} (seit {dt_util.as_local(created).strftime('%H:%M')} Uhr)"
+                if await self.async_send(dev, title, text, f"smartheat_{item['kind']}_{item['area_id'] or 'house'}"):
+                    sent += 1
+            if not items:
+                del queue[dev]
+        self.manager.store.async_delay_save_runtime()
+        return sent
+
+    async def async_send(self, service: str, title: str, text: str, tag: str | None = None) -> bool:
+        service = service.removeprefix("notify.")
+        if not self.hass.services.has_service("notify", service):
+            _LOGGER.warning("SmartHeat: Benachrichtigungsdienst notify.%s nicht gefunden", service)
+            return False
+        data = {"title": title, "message": text}
+        if service.startswith("mobile_app_"):
+            data["data"] = {"group": "smartheat", **({"tag": tag} if tag else {})}
+        try:
+            await self.hass.services.async_call("notify", service, data, blocking=False)
+            return True
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("SmartHeat: Benachrichtigung an %s fehlgeschlagen: %s", service, err)
+            return False
+
+    async def async_clear(self, kinds: list[str], area_id: str | None) -> None:
+        """Remove notifications from phones (Companion App) once resolved."""
+        devices = set()
+        for kind in kinds:
+            devices.update(self.recipients(kind))
+        for service in devices:
+            if not service.startswith("mobile_app_") or not self.hass.services.has_service("notify", service):
+                continue
+            for kind in kinds:
+                await self.hass.services.async_call("notify", service, {
+                    "message": "clear_notification", "data": {"tag": f"smartheat_{kind}_{area_id or 'house'}"},
+                }, blocking=False)

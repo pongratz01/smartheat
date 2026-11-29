@@ -1,0 +1,134 @@
+"""Constants for SmartHeat."""
+DOMAIN = "smartheat"
+NAME = "SmartHeat"
+
+STORAGE_KEY = f"{DOMAIN}.config"
+RUNTIME_KEY = f"{DOMAIN}.runtime"
+STORAGE_VERSION = 1
+
+SIGNAL_UPDATE = f"{DOMAIN}_update"          # payload: area_id
+SIGNAL_ROOMS_CHANGED = f"{DOMAIN}_rooms"    # rooms added / removed
+SIGNAL_HOUSE = f"{DOMAIN}_house"            # house level values changed
+
+PANEL_URL = "smartheat"
+STATIC_URL = "/smartheat_static"
+PANEL_JS = "smartheat-panel.js"
+
+KIND_SONOFF = "sonoff_trvzb"
+KIND_AQARA = "aqara_e1"
+KIND_TADO = "tado"
+KIND_GENERIC = "generic"
+KINDS = [KIND_SONOFF, KIND_AQARA, KIND_TADO, KIND_GENERIC]
+BACKUP_KINDS = [KIND_SONOFF, KIND_AQARA]
+
+WINDOW_DEVICE_CLASSES = {"window", "door", "opening", "garage_door"}
+
+DEFAULT_SETTINGS = {
+    "z2m_base_topic": "zigbee2mqtt",
+    "frost_temp": 7.0,
+    "window_open_delay": 2,        # minutes
+    "window_close_delay": 1,       # minutes
+    "manual_override": "next_switch",  # next_switch | duration | ignore
+    "manual_override_minutes": 120,
+    "cloud_min_interval": 120,     # seconds between commands to cloud devices (tado)
+    "resync_minutes": 15,          # resend if a thermostat drifted from the target
+    # outdoor
+    "weather_entity": "",          # "" = first weather.* entity
+    "outdoor_temp_entity": "",     # optional sensor, preferred over weather
+    "outdoor_humidity_entity": "",
+    "summer_enabled": False,
+    "summer_temp": 18.0,           # heating off when the smoothed outdoor temp is above
+    "cold_boost_enabled": False,
+    "cold_boost_below": -5.0,
+    "cold_boost_delta": 0.5,
+    "preheat_enabled": True,
+    "preheat_max_minutes": 120,
+    # humidity
+    "humidity_max": 60.0,
+    "insulation": "standard",      # old | standard | insulated
+    "co2_max": 1000,               # ppm: recommend airing above
+    # presence
+    "presence_enabled": False,
+    "presence_persons": [],        # [] = all person.* entities
+    "away_delay": 15,              # minutes nobody home before lowering
+    "away_temp": 17.0,             # never heat above this while away
+    "return_enabled": True,        # detect return via GPS and heat up in time
+    "return_near_km": 2.0,
+    # vacation
+    "vacation_start": "",          # ISO datetime or ""
+    "vacation_end": "",
+    "vacation_temp": 15.0,
+    "vacation_entity": "",         # input_boolean / switch: on = vacation
+    # heating season helper (input_boolean / switch): off = no heating season
+    "season_entity": "",
+    # valve exercise outside the heating season
+    "valve_exercise_enabled": True,
+    "valve_exercise_day": 1,       # day of month
+    "valve_exercise_time": "11:00",
+    "valve_exercise_minutes": 5,
+    # free days (public holidays, home office …)
+    "free_day_entity": "",         # binary_sensor (workday: off = free day) or calendar.*
+    "free_day_keywords": "",       # calendar: comma separated words, "" = all-day events
+    "free_day_profile": "sun",     # weekday whose heating times apply
+    # sensor health
+    "health_enabled": True,
+    "health_stale_hours_sensor": 3,       # temperature / humidity sensors
+    "health_stale_hours_window": 26,      # contact sensors report rarely
+    "health_stale_hours_thermostat": 6,
+    "no_heat_minutes": 90,                # radiator does not get warm
+    # weekly report
+    "weekly_report_day": "sun",
+    "weekly_report_time": "18:00",
+    # oil (Oilfox etc.)
+    "oil_entities": [],            # tank level sensors in litres (summed)
+    "oil_price": 1.00,             # €/l
+    "oil_refill_threshold": 50,    # litres rise = refill
+    "oil_warn_litres": 500,
+    "oil_warn_days": 21,
+    "hdd_base": 15.0,
+    # heating rod (e.g. Shelly) and PV surplus
+    "rod_entity": "",
+    "rod_power": 3000,
+    "rod_power_entity": "",
+    "rod_temp_entity": "",
+    "rod_max_temp": 60,
+    "rod_pv": True,
+    "pv_enabled": False,
+    "pv_grid_entity": "",          # grid power sensor (Solax: feed-in power)
+    "pv_grid_sign": "export_positive",
+    "pv_battery_entity": "",
+    "pv_battery_min_soc": 90,
+    "pv_margin": 200,
+    "pv_min_on": 10,
+    "pv_min_off": 5,
+    "pv_priority": "rod_first",    # rod_first | rooms_first
+    "pv_trv_reduce": 2.0,          # lower radiator thermostats while the AC heats with PV
+    "pv_ac_boost": 1.0,            # AC may heat this much above the schedule with PV
+    "ac_power_default": 900,
+    # heating profiles
+    "profiles": ["Normal"],
+    "active_profile": "Normal",
+    "profile_entity": "",          # input_select whose option names the profile
+    # sunny rooms
+    "sun_enabled": False,
+    "sun_reduce": 0.5,
+    # boost
+    "boost_temp": 24.0,
+    "boost_minutes": 30,
+    # window detection by temperature drop
+    "drop_detect_delta": 1.0,      # °C drop …
+    "drop_detect_minutes": 5,      # … within this many minutes
+    "drop_pause_minutes": 15,      # heating pause after a detected drop
+    # notifications
+    "notify_targets": [],          # [{"service": "mobile_app_x", "name": "Max", "events": [...]}]
+    "notify_presence": True,       # only people at home, others on arrival
+    "notify_person_map": {},       # service -> person.x ("-" = always deliver)
+    "notify_quiet_start": "22:00",
+    "notify_quiet_end": "07:00",
+    "window_long_minutes": 20,
+    "battery_low": 15,
+}
+
+DEFAULT_HEAT_RATE = 1.5  # °C per hour until SmartHeat has learned the room
+
+DEFAULT_NIGHT = {"enabled": False, "start": "22:00", "end": "06:00", "temp": 17.0}

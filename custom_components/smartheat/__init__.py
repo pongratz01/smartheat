@@ -1,0 +1,746 @@
+"""SmartHeat – room based heating control for Home Assistant."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from homeassistant.components import frontend, panel_custom
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    DOMAIN,
+    PANEL_JS,
+    PANEL_URL,
+    SIGNAL_HOUSE,
+    SIGNAL_ROOMS_CHANGED,
+    STATIC_URL,
+)
+from .house_energy import EnergyTracker, PvController
+from .notify import Notifier
+from .presence import ReturnEstimate, Track, distance_km, estimate_return
+from .room import RoomController
+from .store import SmartHeatStore
+from .websocket import async_register_websocket
+
+_LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR]
+
+
+class SmartHeatManager:
+    """Owns the store and all room controllers."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.store = SmartHeatStore(hass)
+        self.rooms: dict[str, RoomController] = {}
+        self._unsubs: list = []
+        self.outdoor_temp: float | None = None
+        self.outdoor_humidity: float | None = None
+        self.outdoor_source: str | None = None
+        self.outdoor_avg: float | None = None
+        self.summer_active = False
+        self.notifier = Notifier(hass, self)
+        self.energy = EnergyTracker(hass, self)
+        self.pv = PvController(hass, self)
+        self._forecast_at: datetime | None = None
+        self.sunny_hours: set[int] = set()
+        self.presence = "home"                  # home | away | returning
+        self._away_since: datetime | None = None
+        self._tracks: dict[str, Track] = {}
+        self.returning: ReturnEstimate | None = None
+        self._returning_since: datetime | None = None
+        self._vac_unsub = None
+        self.day_remap: dict = {}
+        self.free_days: dict = {}               # date -> reason text
+        self._free_checked: datetime | None = None
+
+    # ------------------------------------------------------------- presence
+    def persons(self) -> list[str]:
+        chosen = self.store.settings.get("presence_persons") or []
+        return chosen or sorted(self.hass.states.async_entity_ids("person"))
+
+    def max_heatup_minutes(self) -> float:
+        """How long the slowest room needs to get back to its schedule."""
+        need = 0.0
+        for room in self.rooms.values():
+            cur = room.current_temperature
+            if cur is None or room.scheduled is None:
+                continue
+            rate = room.heat_rate()[0]
+            need = max(need, (room.scheduled.temp - cur) / rate * 60 if rate else 0)
+        return min(need, 240.0)
+
+    @callback
+    def update_presence(self) -> None:
+        s = self.store.settings
+        now = dt_util.now()
+        prev = self.presence
+        if not s["presence_enabled"] or self.vacation_until(now):
+            self.presence, self._away_since, self.returning = "home", None, None
+            return
+        persons = self.persons()
+        states = [self.hass.states.get(p) for p in persons]
+        states = [st for st in states if st is not None]
+        if not states or any(st.state == "home" for st in states):
+            self.presence, self._away_since, self.returning, self._returning_since = "home", None, None, None
+            return
+        if self._away_since is None:
+            self._away_since = now
+        home = self.hass.states.get("zone.home")
+        estimate = None
+        if s["return_enabled"] and home and home.attributes.get("latitude") is not None:
+            hl, ho = home.attributes["latitude"], home.attributes["longitude"]
+            for st in states:
+                lat, lon = st.attributes.get("latitude"), st.attributes.get("longitude")
+                if lat is None or lon is None:
+                    continue
+                track = self._tracks.setdefault(st.entity_id, Track())
+                track.add(now, distance_km(hl, ho, float(lat), float(lon)))
+                est = estimate_return(st.name, track, now, float(s["return_near_km"]))
+                if est is None:
+                    continue
+                need = self.max_heatup_minutes() + 10
+                if est.eta_minutes is None or est.eta_minutes <= need:
+                    if estimate is None or (est.eta_minutes or 0) < (estimate.eta_minutes or 0):
+                        estimate = est
+        if estimate:
+            self.returning = estimate
+            self._returning_since = self._returning_since or now
+            self.presence = "returning"
+        elif self.presence == "returning" and self._returning_since and now - self._returning_since < timedelta(minutes=45):
+            pass  # keep heating for a while (stop at a red light etc.)
+        elif now - self._away_since >= timedelta(minutes=float(s["away_delay"])):
+            self.presence, self.returning, self._returning_since = "away", None, None
+        else:
+            self.presence = "home"
+        if self.presence != prev and self.presence in ("away", "returning"):
+            data = {"temp": s["away_temp"]}
+            if self.returning:
+                data.update(name=self.returning.name, eta=self.returning.eta_minutes)
+            self.async_fire_event(self.presence, None, **data)
+
+    def _planned_vacation(self) -> tuple[datetime | None, datetime | None]:
+        s = self.store.settings
+        start = dt_util.parse_datetime(s["vacation_start"]) if s.get("vacation_start") else None
+        end = dt_util.parse_datetime(s["vacation_end"]) if s.get("vacation_end") else None
+        return (dt_util.as_local(start) if start else None, dt_util.as_local(end) if end else None)
+
+    def vacation_entity_on(self) -> bool:
+        eid = self.store.settings.get("vacation_entity")
+        st = self.hass.states.get(eid) if eid else None
+        return bool(st and st.state == "on")
+
+    def vacation_info(self, now: datetime | None = None) -> dict | None:
+        """Active vacation: {"end": datetime|None, "source": "plan"|"entity"} or None.
+
+        The helper (input_boolean / switch) wins: while it is on, it is vacation.
+        If a planned return date lies in the future, SmartHeat still heats up in time for it.
+        """
+        now = now or dt_util.now()
+        start, end = self._planned_vacation()
+        planned_end = end if end and end > now else None
+        if self.vacation_entity_on():
+            return {"end": planned_end, "source": "entity"}
+        if start and end and start <= now < end:
+            return {"end": end, "source": "plan"}
+        return None
+
+    def vacation_until(self, now: datetime | None = None) -> datetime | None:
+        """End of the active vacation; open-ended (helper without date) = far future."""
+        now = now or dt_util.now()
+        info = self.vacation_info(now)
+        if not info:
+            return None
+        return info["end"] or now + timedelta(days=365)
+
+    @callback
+    def _track_vacation_entity(self) -> None:
+        if self._vac_unsub:
+            self._vac_unsub()
+            self._vac_unsub = None
+        s = self.store.settings
+        ids = [e for e in (s.get("vacation_entity"), s.get("season_entity"), s.get("free_day_entity"),
+                           s.get("profile_entity")) if e]
+        if ids:
+            self._vac_unsub = async_track_state_change_event(self.hass, ids, self._on_helper)
+
+    async def _on_helper(self, event) -> None:
+        if event.data.get("entity_id") == self.store.settings.get("profile_entity"):
+            for room in list(self.rooms.values()):
+                await room.async_push_device_schedules()
+        if event.data.get("entity_id") == self.store.settings.get("free_day_entity"):
+            self._free_checked = None
+            await self.async_update_free_days()
+        await self._on_person(event)
+
+    # ------------------------------------------------------------- heating season
+    def season_active(self) -> bool:
+        eid = self.store.settings.get("season_entity")
+        st = self.hass.states.get(eid) if eid else None
+        if st is None or st.state not in ("on", "off"):
+            return True
+        return st.state == "on"
+
+    def out_of_season(self) -> bool:
+        return not self.season_active() or self.summer_active
+
+    # ------------------------------------------------------------- valve exercise
+    def exercise_active(self, now: datetime | None = None) -> bool:
+        until = self.store.runtime.get("exercise", {}).get("until")
+        if not until:
+            return False
+        return (now or dt_util.now()) < dt_util.parse_datetime(until)
+
+    async def async_start_exercise(self, reason: str = "auto") -> None:
+        now = dt_util.now()
+        minutes = float(self.store.settings["valve_exercise_minutes"])
+        self.store.runtime["exercise"] = {
+            "until": (now + timedelta(minutes=minutes)).isoformat(), "last": now.isoformat(), "reason": reason,
+        }
+        self.store.async_delay_save_runtime()
+        self.async_fire_event("valve_exercise", None, minutes=minutes)
+        for room in list(self.rooms.values()):
+            await room.async_evaluate()
+
+        @callback
+        def _done(_now) -> None:
+            self.hass.async_create_task(self._tick(None))
+
+        self._unsubs.append(async_call_later(self.hass, minutes * 60 + 5, _done))
+
+    def next_exercise(self, now: datetime | None = None) -> datetime | None:
+        s = self.store.settings
+        if not s["valve_exercise_enabled"]:
+            return None
+        now = now or dt_util.now()
+        h, m = (int(x) for x in s["valve_exercise_time"].split(":"))
+        day = max(1, min(28, int(s["valve_exercise_day"])))
+        cand = now.replace(day=day, hour=h, minute=m, second=0, microsecond=0)
+        last = self.store.runtime.get("exercise", {}).get("last")
+        done_this_month = last and dt_util.parse_datetime(last).strftime("%Y%m") == now.strftime("%Y%m")
+        if cand <= now and (done_this_month or cand.date() < now.date()):
+            year, month = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+            cand = cand.replace(year=year, month=month)
+        return cand
+
+    async def _check_exercise(self, now: datetime) -> None:
+        s = self.store.settings
+        if not s["valve_exercise_enabled"] or not self.out_of_season() or self.exercise_active(now):
+            return
+        last = self.store.runtime.get("exercise", {}).get("last")
+        last_dt = dt_util.parse_datetime(last) if last else None
+        h, m = (int(x) for x in s["valve_exercise_time"].split(":"))
+        due_time = now.hour * 60 + now.minute >= h * 60 + m
+        due_day = now.day == max(1, min(28, int(s["valve_exercise_day"])))
+        overdue = last_dt is None or now - last_dt > timedelta(days=32)
+        if due_time and (due_day or overdue) and not (last_dt and now - last_dt < timedelta(days=20)):
+            await self.async_start_exercise()
+
+    # ------------------------------------------------------------- profiles
+    def active_profile(self) -> str:
+        s = self.store.settings
+        profiles = s.get("profiles") or ["Normal"]
+        eid = s.get("profile_entity")
+        st = self.hass.states.get(eid) if eid else None
+        if st and st.state in profiles:
+            return st.state
+        return s.get("active_profile") if s.get("active_profile") in profiles else profiles[0]
+
+    # ------------------------------------------------------------- weather forecast
+    async def async_update_forecast(self, now: datetime) -> None:
+        if not self.store.settings.get("sun_enabled"):
+            self.sunny_hours = set()
+            return
+        if self._forecast_at and now - self._forecast_at < timedelta(minutes=60):
+            return
+        self._forecast_at = now
+        weather = self.weather_entity()
+        if not weather:
+            return
+        try:
+            resp = await self.hass.services.async_call(
+                "weather", "get_forecasts", {"entity_id": weather, "type": "hourly"},
+                blocking=True, return_response=True,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("SmartHeat: keine Wettervorhersage von %s: %s", weather, err)
+            return
+        sunny = set()
+        for f in (resp or {}).get(weather, {}).get("forecast", []):
+            t = dt_util.parse_datetime(str(f.get("datetime", "")))
+            if not t or dt_util.as_local(t).date() != now.date():
+                continue
+            cloud = f.get("cloud_coverage")
+            cond = f.get("condition")
+            if (cloud is not None and cloud <= 40) or cond in ("sunny", "clear", "partlycloudy"):
+                sunny.add(dt_util.as_local(t).hour)
+        self.sunny_hours = sunny
+
+    def sunny_now(self, now: datetime) -> bool:
+        """Sunny day and we are in the sunny part of it (10–16 h, at least 3 sunny hours)."""
+        midday = {h for h in self.sunny_hours if 10 <= h < 16}
+        return len(midday) >= 3 and 10 <= now.hour < 16 and now.hour in self.sunny_hours
+
+    # ------------------------------------------------------------- floors & balance
+    def floors(self) -> list[dict]:
+        try:
+            from homeassistant.helpers import floor_registry as fr  # noqa: PLC0415
+            freg = fr.async_get(self.hass)
+            floors = {f.floor_id: f for f in freg.async_list_floors()}
+        except ImportError:
+            floors = {}
+        areas = ar.async_get(self.hass)
+        out: dict = {}
+        for area_id in self.rooms:
+            a = areas.async_get_area(area_id)
+            fid = getattr(a, "floor_id", None) if a else None
+            f = floors.get(fid)
+            out.setdefault(fid, {"floor_id": fid, "name": f.name if f else "Ohne Etage",
+                                 "level": getattr(f, "level", None) if f else 999, "rooms": []})["rooms"].append(area_id)
+        return sorted(out.values(), key=lambda x: (x["level"] if x["level"] is not None else 500, x["name"]))
+
+    def slow_rooms(self) -> list[dict]:
+        """Rooms that warm up much slower than the others (hint for hydraulic balancing)."""
+        learned = {a: r.heat_rate()[0] for a, r in self.rooms.items() if r.heat_rate()[1]}
+        if len(learned) < 3:
+            return []
+        values = sorted(learned.values())
+        median = values[len(values) // 2]
+        return [{"area_id": a, "rate": round(v, 2), "median": round(median, 2)}
+                for a, v in learned.items() if v < 0.5 * median]
+
+    # ------------------------------------------------------------- weekly report
+    def weekly_report_text(self) -> str:
+        from homeassistant.helpers import area_registry as _ar  # noqa: PLC0415
+        lines, total = [], 0
+        for area_id, room in self.rooms.items():
+            days = room.last_days(7)
+            heat = sum(d["heating"] for d in days)
+            win = sum(d["window"] for d in days)
+            total += heat
+            area = _ar.async_get(self.hass).async_get_area(area_id)
+            name = area.name if area else area_id
+            lines.append(f"{name}: {heat // 60} h {heat % 60:02d} min geheizt, Fenster {win} min offen")
+        problems = sum(len(r.health) for r in self.rooms.values())
+        head = f"Letzte 7 Tage: {total // 60} h {total % 60:02d} min Heizzeit im ganzen Haus."
+        tail = f" {problems} Sensor-Problem(e) offen – Details im Heizungs-Panel." if problems else " Alle Sensoren arbeiten."
+        return head + "\n" + "\n".join(lines) + "\n" + tail.strip()
+
+    def _check_weekly_report(self, now: datetime) -> None:
+        s = self.store.settings
+        if not any("weekly_report" in t.get("events", []) for t in s.get("notify_targets", [])):
+            return
+        days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        if days[now.weekday()] != s.get("weekly_report_day", "sun"):
+            return
+        h, m = (int(x) for x in s.get("weekly_report_time", "18:00").split(":"))
+        if now.hour * 60 + now.minute < h * 60 + m:
+            return
+        if self.store.runtime.get("weekly_report_sent") == now.date().isoformat():
+            return
+        self.store.runtime["weekly_report_sent"] = now.date().isoformat()
+        self.store.async_delay_save_runtime()
+        self.async_fire_event("weekly_report", None, text=self.weekly_report_text())
+
+    # ------------------------------------------------------------- free days
+    async def async_update_free_days(self) -> None:
+        s = self.store.settings
+        eid = s.get("free_day_entity")
+        now = dt_util.now()
+        if self._free_checked and now - self._free_checked < timedelta(minutes=30) and self._free_checked.date() == now.date():
+            return
+        self._free_checked = now
+        free: dict = {}
+        if eid.startswith("binary_sensor.") if eid else False:
+            st = self.hass.states.get(eid)
+            if st and st.state == "off":
+                free[now.date()] = "kein Arbeitstag"
+        elif eid and eid.startswith("calendar."):
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            try:
+                resp = await self.hass.services.async_call(
+                    "calendar", "get_events",
+                    {"entity_id": eid, "start_date_time": start.isoformat(),
+                     "end_date_time": (start + timedelta(days=3)).isoformat()},
+                    blocking=True, return_response=True,
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("SmartHeat: Kalender %s nicht lesbar: %s", eid, err)
+                resp = {}
+            words = [w.strip().lower() for w in s.get("free_day_keywords", "").split(",") if w.strip()]
+            for ev in (resp or {}).get(eid, {}).get("events", []):
+                summary = str(ev.get("summary", ""))
+                ev_start, ev_end = str(ev.get("start", "")), str(ev.get("end", ""))
+                all_day = len(ev_start) == 10
+                if words and not any(w in summary.lower() for w in words):
+                    continue
+                if not words and not all_day:
+                    continue
+                d0 = dt_util.parse_date(ev_start[:10])
+                d1 = dt_util.parse_date(ev_end[:10]) if all_day else d0 + timedelta(days=1)
+                d = d0
+                while d and d1 and d < d1:
+                    free[d] = summary or "freier Tag"
+                    d += timedelta(days=1)
+        profile = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].index(s.get("free_day_profile") or "sun")
+        self.free_days = free
+        self.day_remap = {d: profile for d in free}
+
+    # ------------------------------------------------------------- outdoor
+    def _read(self, entity_id: str, attr: str | None = None) -> float | None:
+        st = self.hass.states.get(entity_id) if entity_id else None
+        if st is None or st.state in ("unavailable", "unknown"):
+            return None
+        try:
+            return float(st.attributes.get(attr) if attr else st.state)
+        except (TypeError, ValueError):
+            return None
+
+    def weather_entity(self) -> str | None:
+        configured = self.store.settings.get("weather_entity")
+        if configured:
+            return configured
+        ids = sorted(self.hass.states.async_entity_ids("weather"))
+        return ids[0] if ids else None
+
+    @callback
+    def update_outdoor(self) -> None:
+        s = self.store.settings
+        weather = self.weather_entity()
+        temp = self._read(s.get("outdoor_temp_entity"))
+        source = s.get("outdoor_temp_entity") if temp is not None else None
+        if temp is None and weather:
+            temp = self._read(weather, "temperature")
+            source = weather if temp is not None else None
+        hum = self._read(s.get("outdoor_humidity_entity"))
+        if hum is None and weather:
+            hum = self._read(weather, "humidity")
+        self.outdoor_temp, self.outdoor_humidity, self.outdoor_source = temp, hum, source
+        if temp is None:
+            return
+        # ~2 h exponential smoothing for summer switch-off (called every minute)
+        self.outdoor_avg = temp if self.outdoor_avg is None else self.outdoor_avg + (temp - self.outdoor_avg) / 120
+        self.store.runtime["outdoor_avg"] = round(self.outdoor_avg, 2)
+        limit = float(s["summer_temp"])
+        if not s["summer_enabled"]:
+            self.summer_active = False
+        elif self.summer_active and self.outdoor_avg < limit - 1:
+            self.summer_active = False
+        elif not self.summer_active and self.outdoor_avg >= limit:
+            self.summer_active = True
+
+    @property
+    def cold_boost(self) -> float:
+        s = self.store.settings
+        if not s["cold_boost_enabled"] or self.outdoor_temp is None:
+            return 0.0
+        return float(s["cold_boost_delta"]) if self.outdoor_temp <= float(s["cold_boost_below"]) else 0.0
+
+    def house_status(self) -> dict:
+        rooms = [r.status() for r in self.rooms.values()]
+        temps = [r["current_temperature"] for r in rooms if r["current_temperature"] is not None]
+        return {
+            "outdoor_temp": self.outdoor_temp,
+            "outdoor_humidity": self.outdoor_humidity,
+            "outdoor_source": self.outdoor_source,
+            "outdoor_avg": round(self.outdoor_avg, 1) if self.outdoor_avg is not None else None,
+            "summer_active": self.summer_active,
+            "cold_boost": self.cold_boost,
+            "rooms_heating": sum(1 for r in rooms if r["heating"]),
+            "avg_temperature": round(sum(temps) / len(temps), 1) if temps else None,
+            "heating_minutes_today": sum(r["today"]["heating"] for r in rooms),
+            "ventilate": [r["area_id"] for r in rooms if r["ventilation"] and r["ventilation"]["recommended"]],
+            "presence": self.presence if self.store.settings["presence_enabled"] else None,
+            "away_since": self._away_since.isoformat() if self._away_since else None,
+            "returning": (
+                {"name": self.returning.name, "distance": round(self.returning.distance, 1),
+                 "eta": round(self.returning.eta_minutes) if self.returning.eta_minutes else None}
+                if self.returning else None
+            ),
+            "season_active": self.season_active(),
+            "out_of_season": self.out_of_season(),
+            "exercise_active": self.exercise_active(),
+            "exercise_last": self.store.runtime.get("exercise", {}).get("last"),
+            "exercise_next": (n.isoformat() if (n := self.next_exercise()) else None),
+            "free_today": self.free_days.get(dt_util.now().date()),
+            "problems": sum(len(r.health) for r in self.rooms.values()) + sum(1 for r in self.rooms.values() if r.no_heat),
+            "profile": self.active_profile(),
+            "profiles": self.store.settings.get("profiles") or ["Normal"],
+            "sunny_today": sorted(self.sunny_hours),
+            "floors": self.floors(),
+            "slow_rooms": self.slow_rooms(),
+            "energy": self.energy.status(),
+            "pv": self.pv.status(),
+            "free_days": {d.isoformat(): r for d, r in self.free_days.items()},
+            "vacation": (
+                {"end": vi["end"].isoformat() if vi["end"] else None, "source": vi["source"]}
+                if (vi := self.vacation_info()) else None
+            ),
+            "vacation_until": (v.isoformat() if (v := self.vacation_until()) else None),
+            "persons": [
+                {"entity_id": p, "name": st.name, "home": st.state == "home", "state": st.state}
+                for p in self.persons() if (st := self.hass.states.get(p))
+            ],
+            "mould": [r["area_id"] for r in rooms if r["mould"] and r["mould"]["level"] == "high"],
+        }
+
+    async def async_start(self) -> None:
+        await self.store.async_load()
+        await self.async_update_free_days()
+        self.outdoor_avg = self.store.runtime.get("outdoor_avg")
+        self.update_outdoor()
+        areas = {a.id for a in ar.async_get(self.hass).async_list_areas()}
+        for area_id in list(self.store.rooms):
+            if area_id not in areas:
+                _LOGGER.warning("SmartHeat: Raum %s existiert in HA nicht mehr", area_id)
+            await self._start_room(area_id)
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._tick, timedelta(seconds=60))
+        )
+        self._track_vacation_entity()
+        persons = self.hass.states.async_entity_ids("person")
+        if persons:
+            self._unsubs.append(async_track_state_change_event(self.hass, persons, self._on_person))
+        self.update_presence()
+
+    async def async_stop(self) -> None:
+        if self._vac_unsub:
+            self._vac_unsub()
+            self._vac_unsub = None
+        for unsub in self._unsubs:
+            unsub()
+        for room in self.rooms.values():
+            await room.async_stop()
+        self.rooms.clear()
+
+    async def _start_room(self, area_id: str) -> None:
+        room = RoomController(self.hass, self, area_id)
+        self.rooms[area_id] = room
+        await room.async_start()
+
+    async def _tick(self, _now) -> None:
+        """Runs every minute."""
+        now = dt_util.now()
+        self.update_outdoor()
+        self.update_presence()
+        await self.async_update_free_days()          # cached, refreshes every 30 minutes
+        await self.async_update_forecast(now)        # cached, refreshes every 60 minutes
+        await self._check_exercise(now)
+        await self.pv.async_tick(now)
+        self.energy.tick(now, self.pv.rod_on(), bool(self.store.runtime.get("rod_by_pv")) and self.pv.rod_on(),
+                         sum(1 for c in self.pv.state.on if c.startswith("ac:")))
+        for room in list(self.rooms.values()):
+            await room.async_tick()
+        self._check_weekly_report(now)
+        await self.notifier.async_flush()
+        async_dispatcher_send(self.hass, SIGNAL_HOUSE)
+
+    async def async_save_room(self, area_id: str, cfg: dict, push_schedule: bool = True) -> RoomController:
+        is_new = area_id not in self.store.rooms
+        self.store.rooms[area_id] = cfg
+        await self.store.async_save()
+        if area_id in self.rooms:
+            await self.rooms[area_id].async_stop()
+        await self._start_room(area_id)
+        if is_new:
+            async_dispatcher_send(self.hass, SIGNAL_ROOMS_CHANGED, area_id)
+        if push_schedule:
+            await self.rooms[area_id].async_push_device_schedules()
+        return self.rooms[area_id]
+
+    async def async_delete_room(self, area_id: str) -> None:
+        if area_id in self.rooms:
+            await self.rooms.pop(area_id).async_stop()
+        self.store.rooms.pop(area_id, None)
+        self.store.set_override(area_id, None)
+        await self.store.async_save()
+        async_dispatcher_send(self.hass, SIGNAL_ROOMS_CHANGED, area_id)
+
+    async def async_save_settings(self, settings: dict) -> None:
+        old_profile = self.active_profile()
+        self.store.settings.update(settings)
+        self._forecast_at = None
+        await self.store.async_save()
+        self.update_outdoor()
+        self._track_vacation_entity()
+        self._free_checked = None
+        await self.async_update_free_days()
+        self.update_presence()
+        await self.async_update_forecast(dt_util.now())
+        profile_changed = self.active_profile() != old_profile
+        for room in self.rooms.values():
+            await room.async_evaluate()
+            if profile_changed:
+                await room.async_push_device_schedules()
+
+    @callback
+    def async_fire_event(self, kind: str, area_id: str | None, **data) -> None:
+        """Event on the HA bus (for own automations) + push notification."""
+        self.hass.bus.async_fire(f"{DOMAIN}_event", {"type": kind, "area_id": area_id, **data})
+        self.hass.async_create_task(self.notifier.async_handle(kind, area_id, data))
+        if kind == "window_closed":
+            self.hass.async_create_task(
+                self.notifier.async_clear(["window_long", "ventilation_done", "ventilation_recommended"], area_id)
+            )
+
+    def notification_resolved(self, kind: str, area_id: str | None, data: dict) -> bool:
+        """Is the reason for a queued notification gone?"""
+        room = self.rooms.get(area_id) if area_id else None
+        if area_id and room is None:
+            return True
+        eid = data.get("entity_id")
+        if kind in ("window_long", "ventilation_done"):
+            return not room._window_raw_open
+        if kind == "window_drop":
+            return not room.drop_active()
+        if kind == "ventilation_recommended":
+            return not (room.advice and room.advice.recommended)
+        if kind == "mould_risk":
+            return not (room.mould and room.mould.level == "high")
+        if kind == "sensor_problem":
+            return eid not in room.health
+        if kind == "no_heat":
+            return room.no_heat is None
+        if kind == "offline":
+            st = self.hass.states.get(eid)
+            return bool(st and st.state not in ("unavailable", "unknown"))
+        if kind == "battery_low":
+            b = room._battery(eid)
+            return b is None or b > float(self.store.settings["battery_low"])
+        if kind == "push_failed":
+            p = self.store.runtime.get("device_push", {}).get(eid, {})
+            return p.get("status") in ("confirmed", "sent")
+        if kind == "valve_exercise":
+            return not self.exercise_active()
+        if kind == "oil_low":
+            return self.energy.data.get("warned") is None
+        return False
+
+    async def _on_person(self, _event) -> None:
+        self.update_presence()
+        await self.notifier.async_flush()
+        for room in list(self.rooms.values()):
+            await room.async_evaluate()
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    manager = SmartHeatManager(hass, entry)
+    hass.data.setdefault(DOMAIN, {})["manager"] = manager
+    await manager.async_start()
+
+    if not hass.data[DOMAIN].get("static_registered"):
+        await hass.http.async_register_static_paths([
+            StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "frontend"), cache_headers=False)
+        ])
+        async_register_websocket(hass)
+        _register_services(hass)
+        from .assist import async_setup_assist  # noqa: PLC0415
+        try:
+            hass.data[DOMAIN]["assist"] = await async_setup_assist(hass)
+        except Exception as err:  # noqa: BLE001
+            hass.data[DOMAIN]["assist"] = f"Fehler: {err}"
+        frontend.add_extra_js_url(hass, f"{STATIC_URL}/smartheat-card.js?v={_file_version('smartheat-card.js')}")
+        hass.data[DOMAIN]["static_registered"] = True
+
+    version = entry.version if hasattr(entry, "version") else 1
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL,
+        webcomponent_name="smartheat-panel",
+        module_url=f"{STATIC_URL}/{PANEL_JS}?v={_file_version()}",
+        sidebar_title="Heizung",
+        sidebar_icon="mdi:radiator",
+        require_admin=False,
+        config={"version": version},
+    )
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    """Actions for own automations, e.g. a boost button or the vacation helper."""
+    import voluptuous as vol  # noqa: PLC0415
+    from homeassistant.exceptions import ServiceValidationError  # noqa: PLC0415
+    from homeassistant.helpers import config_validation as cv  # noqa: PLC0415
+
+    def _rooms(call):
+        m = hass.data[DOMAIN].get("manager")
+        areas = call.data.get("area") or []
+        areas = [areas] if isinstance(areas, str) else list(areas)
+        floors = call.data.get("floor") or []
+        floors = [floors] if isinstance(floors, str) else list(floors)
+        if floors and m:
+            for f in m.floors():
+                if f["floor_id"] in floors:
+                    areas += f["rooms"]
+        rooms = [m.rooms[a] for a in dict.fromkeys(areas) if m and a in m.rooms]
+        if not rooms:
+            raise ServiceValidationError("Keiner der gewählten Räume ist in SmartHeat eingerichtet.")
+        return rooms
+
+    async def boost(call):
+        for room in _rooms(call):
+            await room.async_boost(call.data.get("temperature"), call.data.get("minutes"))
+
+    async def reset(call):
+        for room in _rooms(call):
+            await room.async_clear_override()
+
+    async def vacation_start(call):
+        m = hass.data[DOMAIN]["manager"]
+        end = call.data.get("end")
+        settings = {"vacation_start": dt_util.now().isoformat(),
+                    "vacation_end": dt_util.as_local(end).isoformat() if end else (dt_util.now() + timedelta(days=365)).isoformat()}
+        if call.data.get("temperature") is not None:
+            settings["vacation_temp"] = float(call.data["temperature"])
+        await m.async_save_settings(settings)
+
+    async def valve_exercise(call):
+        await hass.data[DOMAIN]["manager"].async_start_exercise("manual")
+
+    async def vacation_stop(call):
+        await hass.data[DOMAIN]["manager"].async_save_settings({"vacation_start": "", "vacation_end": ""})
+
+    area = vol.Any(cv.string, [cv.string])
+    hass.services.async_register(DOMAIN, "boost", boost, vol.Schema({
+        vol.Optional("area"): area, vol.Optional("floor"): area,
+        vol.Optional("temperature"): vol.Coerce(float), vol.Optional("minutes"): vol.Coerce(int)}))
+    hass.services.async_register(DOMAIN, "reset", reset, vol.Schema({vol.Optional("area"): area, vol.Optional("floor"): area}))
+
+    async def set_profile(call):
+        m = hass.data[DOMAIN]["manager"]
+        name = str(call.data["profile"])
+        if name not in (m.store.settings.get("profiles") or ["Normal"]):
+            raise ServiceValidationError(f"Heizprofil „{name}“ gibt es nicht.")
+        await m.async_save_settings({"active_profile": name})
+
+    hass.services.async_register(DOMAIN, "set_profile", set_profile, vol.Schema({vol.Required("profile"): cv.string}))
+    hass.services.async_register(DOMAIN, "vacation_start", vacation_start, vol.Schema({
+        vol.Optional("end"): cv.datetime, vol.Optional("temperature"): vol.Coerce(float)}))
+    hass.services.async_register(DOMAIN, "vacation_stop", vacation_stop, vol.Schema({}))
+    hass.services.async_register(DOMAIN, "valve_exercise", valve_exercise, vol.Schema({}))
+
+
+def _file_version(name: str = PANEL_JS) -> str:
+    path = Path(__file__).parent / "frontend" / name
+    try:
+        return str(int(path.stat().st_mtime))
+    except OSError:
+        return "0"
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    manager: SmartHeatManager = hass.data[DOMAIN].pop("manager")
+    await manager.async_stop()
+    frontend.async_remove_panel(hass, PANEL_URL)
+    return ok

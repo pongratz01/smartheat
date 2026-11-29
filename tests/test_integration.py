@@ -1,0 +1,649 @@
+"""Integration tests against a real Home Assistant core."""
+import asyncio
+import json
+from types import SimpleNamespace
+from datetime import timedelta
+
+import pytest
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.smartheat.const import DOMAIN
+from custom_components.smartheat.room import RoomController
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    yield
+
+
+@pytest.fixture
+async def setup(hass: HomeAssistant, hass_ws_client, monkeypatch):
+    area = ar.async_get(hass).async_create("Bad")
+    reg = er.async_get(hass)
+    for domain, uid, oid in (("climate", "trv1", "bad_trv"), ("binary_sensor", "win1", "bad_fenster")):
+        entry = reg.async_get_or_create(domain, "test", uid, suggested_object_id=oid)
+        reg.async_update_entity(entry.entity_id, area_id=area.id)
+
+    calls = []
+
+    def _state(hvac="heat", temp=20.0):
+        hass.states.async_set("climate.bad_trv", hvac, {
+            "hvac_modes": ["off", "auto", "heat"], "temperature": temp,
+            "current_temperature": 19.5, "min_temp": 4, "max_temp": 35, "target_temp_step": 0.5,
+        })
+
+    async def _svc(call: ServiceCall):
+        calls.append((call.service, dict(call.data)))
+        st = hass.states.get("climate.bad_trv")
+        if call.service == "set_hvac_mode":
+            _state(call.data["hvac_mode"], st.attributes["temperature"])
+        else:
+            _state(st.state, call.data["temperature"])
+
+    _state()
+    hass.states.async_set("binary_sensor.bad_fenster", "off", {"device_class": "window"})
+    async def _call(self, service, data):
+        await _svc(ServiceCall(hass, "climate", service, data))
+
+    monkeypatch.setattr(RoomController, "_call", _call)
+
+    assert await async_setup_component(hass, "http", {})
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    return area, calls, client, _state, hass_ws_client
+
+
+async def test_room_flow(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+
+    await client.send_json({"id": 1, "type": "smartheat/candidates"})
+    res = (await client.receive_json())["result"]
+    bad = next(a for a in res if a["area_id"] == area.id)
+    assert bad["climates"][0]["entity_id"] == "climate.bad_trv"
+    assert bad["windows"][0]["entity_id"] == "binary_sensor.bad_fenster"
+
+    flat = {d: [{"start": "00:00", "temp": 22.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 2, "type": "smartheat/room/save", "area_id": area.id, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "window_open_delay": 1,
+    }})
+    msg = await client.receive_json()
+    assert msg["success"], msg
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 22.0
+    assert hass.states.get(f"climate.smartheat_{area.id}").attributes["temperature"] == 22.0
+    assert hass.states.get(f"sensor.smartheat_{area.id}_status").state == "schedule"
+    # mock thermostat (like the Aqara E1) reports no hvac_action -> inferred from 19.5 < 22
+    st = hass.data[DOMAIN]["manager"].rooms[area.id].status()
+    assert st["heating"] and st["thermostats"][0]["heating_inferred"]
+
+    # window open -> after delay the TRV goes off
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").state == "heat"
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").state == "off"
+    assert hass.states.get(f"sensor.smartheat_{area.id}_status").state == "window"
+
+    # window closed -> back to schedule after close delay
+    hass.states.async_set("binary_sensor.bad_fenster", "off", {"device_class": "window"})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=200))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").state == "heat"
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 22.0
+
+    # manual change on the device -> override
+    freezer.tick(timedelta(seconds=300))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    set_state("heat", 24.0)
+    await hass.async_block_till_done()
+    assert hass.states.get(f"sensor.smartheat_{area.id}_status").state == "override"
+    assert hass.states.get(f"climate.smartheat_{area.id}").attributes["temperature"] == 24.0
+
+    # clear override from the room entity
+    await hass.services.async_call("climate", "set_hvac_mode",
+                                   {"entity_id": f"climate.smartheat_{area.id}", "hvac_mode": "auto"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 22.0
+
+    client = await ws_factory(hass)
+    await client.send_json({"id": 3, "type": "smartheat/room/delete", "area_id": area.id})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    assert hass.states.get(f"climate.smartheat_{area.id}") is None
+
+
+async def test_device_schedule_push(hass, setup, monkeypatch):
+    area, calls, client, _, _ = setup
+    published, subs = [], {}
+
+    async def _pub(call):
+        published.append(dict(call.data))
+
+    async def _sub(self, topic, cb):
+        subs[topic] = cb
+        return lambda: subs.pop(topic, None)
+
+    monkeypatch.setattr(RoomController, "_mqtt_subscribe", _sub)
+    hass.services.async_register("mqtt", "publish", _pub)
+    await client.send_json({"id": 10, "type": "smartheat/room/save", "area_id": area.id, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "sonoff_trvzb", "z2m_name": "Bad TRV"}],
+        "night_setback": {"enabled": True, "start": "23:00", "end": "05:00", "temp": 16},
+    }})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done(wait_background_tasks=False)
+    assert published[0]["topic"] == "zigbee2mqtt/Bad TRV/set"
+    sent = json.loads(published[0]["payload"])
+    assert sent["weekly_schedule_monday"] == "00:00/16 05:00/17 06:00/21 22:00/17 23:00/16"
+    # no Z2M text entities known -> legacy format is sent as well
+    assert "weekly_schedule" in json.loads(published[1]["payload"])
+    # backup active -> Sonoff runs in "auto" so the device follows its own schedule if HA is down
+    assert hass.states.get("climate.bad_trv").state == "auto"
+
+    room = hass.data[DOMAIN]["manager"].rooms[area.id]
+    assert room.status()["thermostats"][0]["device_push"]["status"] == "pending"
+    # Zigbee2MQTT answers with the new device state
+    for _ in range(20):
+        if "zigbee2mqtt/Bad TRV" in subs:
+            break
+        await asyncio.sleep(0)
+    subs["zigbee2mqtt/Bad TRV"](SimpleNamespace(payload=json.dumps({**sent, "battery": 90})))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert room.status()["thermostats"][0]["device_push"]["status"] == "confirmed"
+
+
+async def test_humidity_outdoor_and_labels(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    reg = er.async_get(hass)
+    hum = reg.async_get_or_create("sensor", "test", "hum1", suggested_object_id="bad_feuchte")
+    reg.async_update_entity(hum.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.bad_feuchte", "72", {"device_class": "humidity", "unit_of_measurement": "%"})
+    hass.states.async_set("weather.home", "cloudy", {"temperature": 2.0, "humidity": 80})
+
+    # a Zigbee2MQTT child lock switch on the thermostat's device
+    from homeassistant.helpers import device_registry as dr
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("mqtt", "zigbee2mqtt_0xabc")}, name="Bad TRV")
+    reg.async_update_entity("climate.bad_trv", device_id=dev.id)
+    lock = reg.async_get_or_create("switch", "mqtt", "0xabc_child_lock_zigbee2mqtt", device_id=dev.id,
+                                   suggested_object_id="bad_trv_child_lock", original_name="Child lock")
+    hass.states.async_set(lock.entity_id, "off", {"friendly_name": "Bad TRV Child lock"})
+
+    await client.send_json({"id": 20, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}]}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    client = await ws_factory(hass)
+    await client.send_json({"id": 21, "type": "smartheat/status"})
+    res = (await client.receive_json())["result"]
+    room = res["rooms"][area.id]
+    assert res["house"]["outdoor_temp"] == 2.0 and res["house"]["outdoor_source"] == "weather.home"
+    assert room["current_humidity"] == 72.0
+    assert room["ventilation"]["recommended"] and room["ventilation"]["minutes"] == 8
+    assert room["mould"]["level"] in ("elevated", "high")
+    assert room["today"]["heating"] == 0
+    assert hass.states.get(f"binary_sensor.smartheat_{area.id}_ventilate").state == "on"
+    assert hass.states.get(f"sensor.smartheat_{area.id}_humidity").state == "72.0"
+    assert hass.states.get("sensor.smartheat_house_outdoor_temperature").state == "2.0"
+
+    await client.send_json({"id": 22, "type": "smartheat/device_entities", "area_id": area.id})
+    ents = (await client.receive_json())["result"]["climate.bad_trv"]
+    assert ents[0]["label"] == "Kindersicherung" and ents[0]["group"] == "setting"
+    assert ents[0]["state_label"] == "Aus"
+
+
+async def test_heat_rate_learning(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    reg = er.async_get(hass)
+    t = reg.async_get_or_create("sensor", "test", "temp1", suggested_object_id="bad_temp")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.bad_temp", "18.0", {"device_class": "temperature"})
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 30, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["manager"].rooms[area.id]
+    assert room.heat_rate() == (1.5, False)
+    for minute, temp in ((1, 18.0), (31, 19.5), (61, 20.8)):
+        freezer.tick(timedelta(minutes=30 if minute > 1 else 1))
+        hass.states.async_set("sensor.bad_temp", str(temp), {"device_class": "temperature"})
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    rate, learned = room.heat_rate()
+    assert learned and 2.5 < rate < 3.0   # 2.8 °C in 60 min
+
+
+async def test_presence_vacation_notify_external(hass, setup, freezer, monkeypatch):
+    area, calls, client, set_state, ws_factory = setup
+    reg = er.async_get(hass)
+    t = reg.async_get_or_create("sensor", "test", "temp2", suggested_object_id="bad_raumtemp")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.bad_raumtemp", "19.0", {"device_class": "temperature"})
+    hass.states.async_set("zone.home", "0", {"latitude": 48.0, "longitude": 11.0})
+    hass.states.async_set("person.max", "not_home", {"latitude": 48.5, "longitude": 11.0})  # ~55 km away
+    notes, published = [], []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    async def _pub(call):
+        published.append(json.loads(call.data["payload"]))
+
+    hass.services.async_register("notify", "mobile_app_max", _notify)
+    hass.services.async_register("mqtt", "publish", _pub)
+
+    client = await ws_factory(hass)
+    await client.send_json({"id": 40, "type": "smartheat/settings/save", "settings": {
+        "presence_enabled": True, "away_delay": 1, "away_temp": 16, "window_long_minutes": 2,
+        "notify_targets": [{"service": "notify.mobile_app_max", "name": "Max",
+                            "events": ["window_long", "away", "returning"]}],
+        "notify_quiet_start": "", "notify_quiet_end": ""}})
+    assert (await client.receive_json())["success"]
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 41, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "Bad E1",
+                         "device_backup": False, "external_sensor": True}], "schedule": flat}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+
+    async def tick(minutes=1):
+        freezer.tick(timedelta(minutes=minutes))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    await tick()
+    room = hass.data[DOMAIN]["manager"].rooms[area.id]
+    mgr = hass.data[DOMAIN]["manager"]
+    # room sensor value is sent to the Aqara and its sensor switched to external
+    assert {"external_temperature_input": 19.0, "sensor": "external"} in published
+    await tick()
+    assert mgr.presence == "away" and room.decision.reason == "away" and room.decision.temp == 16
+    assert any(n["title"] == "Niemand zu Hause" for n in notes)
+
+    # Max drives home: 55 km -> 20 km in 30 min = 70 km/h, ETA ~17 min < heat-up time
+    for lat in (48.45, 48.35, 48.25, 48.18):
+        hass.states.async_set("person.max", "not_home", {"latitude": lat, "longitude": 11.0})
+        await tick(8)
+    assert mgr.presence == "returning", mgr.house_status()
+    assert room.decision.reason in ("schedule", "preheat") and room.decision.temp == 21
+    assert any(n["title"] == "Willkommen zurück" for n in notes)
+    hass.states.async_set("person.max", "home", {"latitude": 48.0, "longitude": 11.0})
+    await tick()
+    assert mgr.presence == "home"
+
+    # window open too long -> notification
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await hass.async_block_till_done()
+    await tick(3)
+    assert any("Fenster offen" in n["title"] for n in notes)
+
+    # vacation
+    hass.states.async_set("binary_sensor.bad_fenster", "off", {"device_class": "window"})
+    await hass.async_block_till_done()
+    await tick(2)
+    now = dt_util.now()
+    await mgr.async_save_settings({
+        "vacation_start": (now - timedelta(hours=1)).isoformat(),
+        "vacation_end": (now + timedelta(days=3)).isoformat(), "vacation_temp": 14.0})
+    await tick(3)
+    assert room.decision.reason == "vacation" and room.decision.temp == 14
+
+
+async def test_boost_drop_vacation_helper(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    reg = er.async_get(hass)
+    t = reg.async_get_or_create("sensor", "test", "temp3", suggested_object_id="bad_t3")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.bad_t3", "21.0", {"device_class": "temperature"})
+    hass.states.async_set("input_boolean.urlaub", "off")
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 50, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "window_drop_detect": True}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+
+    await hass.services.async_call(DOMAIN, "boost", {"area": area.id, "temperature": 25, "minutes": 20}, blocking=True)
+    assert room.decision.reason == "override" and room.decision.temp == 25 and room.override["boost"]
+    await hass.services.async_call(DOMAIN, "reset", {"area": [area.id]}, blocking=True)
+    assert room.decision.reason == "schedule"
+
+    # sudden drop 21 -> 19.8 within 2 min -> heating pause
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set("sensor.bad_t3", "20.4", {"device_class": "temperature"})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set("sensor.bad_t3", "19.8", {"device_class": "temperature"})
+    await hass.async_block_till_done()
+    assert room.decision.reason == "window" and room.status()["window_by_drop"]
+    freezer.tick(timedelta(minutes=16))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert room.decision.reason == "schedule"
+
+    # vacation helper switches vacation on immediately
+    await mgr.async_save_settings({"vacation_entity": "input_boolean.urlaub", "vacation_temp": 15.0})
+    hass.states.async_set("input_boolean.urlaub", "on")
+    await hass.async_block_till_done()
+    assert room.decision.reason == "vacation" and room.decision.temp == 15
+    assert mgr.house_status()["vacation"]["source"] == "entity"
+    hass.states.async_set("input_boolean.urlaub", "off")
+    await hass.async_block_till_done()
+    assert room.decision.reason == "schedule"
+
+
+async def test_season_exercise_free_day(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    hass.states.async_set("input_boolean.heizsaison", "on")
+    hass.states.async_set("binary_sensor.arbeitstag", "on")
+    notes = []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_x", _notify)
+    sched = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat"]}
+    sched["sun"] = [{"start": "00:00", "temp": 18.0}]
+    await client.send_json({"id": 60, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": sched, "window_open_delay": 0}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+    await mgr.async_save_settings({
+        "season_entity": "input_boolean.heizsaison", "free_day_entity": "binary_sensor.arbeitstag",
+        "free_day_profile": "sun", "window_long_minutes": 5,
+        "notify_targets": [{"service": "mobile_app_x", "events": ["window_long", "mould_risk"]}],
+        "notify_quiet_start": "", "notify_quiet_end": ""})
+
+    # free day -> Sunday profile
+    if dt_util.now().weekday() != 6:
+        assert room.decision.temp == 21.0
+        hass.states.async_set("binary_sensor.arbeitstag", "off")
+        await hass.async_block_till_done()
+        assert room.decision.temp == 18.0 and mgr.house_status()["free_today"]
+        hass.states.async_set("binary_sensor.arbeitstag", "on")
+        await hass.async_block_till_done()
+
+    # heating season off: thermostat off, open window ignored, no window push
+    hass.states.async_set("input_boolean.heizsaison", "off")
+    await hass.async_block_till_done()
+    assert room.decision.reason == "season_off" and hass.states.get("climate.bad_trv").state == "off"
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await hass.async_block_till_done()
+    for _ in range(7):
+        freezer.tick(timedelta(minutes=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert room.decision.reason == "season_off" and not notes
+
+    # valve exercise: open fully, then back to off
+    await mgr.async_start_exercise("manual")
+    await hass.async_block_till_done()
+    assert room.decision.reason == "exercise"
+    assert hass.states.get("climate.bad_trv").state == "heat"
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 35
+    freezer.tick(timedelta(minutes=6))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert room.decision.reason == "season_off" and hass.states.get("climate.bad_trv").state == "off"
+    assert mgr.house_status()["exercise_last"] and mgr.house_status()["exercise_next"]
+
+
+async def test_sensor_health_and_no_heat(hass, setup, freezer):
+    from homeassistant.helpers import device_registry as dr
+    area, calls, client, set_state, ws_factory = setup
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    reg = er.async_get(hass)
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("test", "thsensor")}, name="Bad Sensor")
+    temp = reg.async_get_or_create("sensor", "test", "t_dev", suggested_object_id="bad_dev_temp", device_id=dev.id)
+    reg.async_update_entity(temp.entity_id, area_id=area.id)
+    batt = reg.async_get_or_create("sensor", "test", "b_dev", suggested_object_id="bad_dev_batt", device_id=dev.id,
+                                   original_device_class="battery")
+    hass.states.async_set("sensor.bad_dev_temp", "18.0", {"device_class": "temperature"})
+    hass.states.async_set("sensor.bad_dev_batt", "80", {"device_class": "battery"})
+    notes = []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_x", _notify)
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 70, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+    await mgr.async_save_settings({
+        "notify_targets": [{"service": "mobile_app_x", "events": ["sensor_problem", "no_heat"]}],
+        "notify_quiet_start": "", "notify_quiet_end": ""})
+    set_state("heat", 21.0)   # thermostat itself measures 19.5, no hvac_action -> inferred heating
+    await hass.async_block_till_done()
+
+    async def minutes(n, report=True):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            if report:   # device keeps reporting (battery value unchanged) -> alive
+                hass.states.async_set("sensor.bad_dev_batt", "80", {"device_class": "battery"})
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # radiator does not get warm: 18.0 °C for 90+ minutes while heating to 21
+    await minutes(95)
+    assert room.no_heat and any("nicht warm" in n["title"] for n in notes)
+    assert not room.health                       # sensor alive thanks to battery reports
+    assert room.current_temperature == 18.0
+
+    # device goes silent for > 3 h -> stale, excluded, thermostat temperature used instead
+    await minutes(185, report=False)
+    issue = room.health["sensor.bad_dev_temp"]
+    assert issue.kind == "stale"
+    assert room.current_temperature == 19.5
+    assert any("Temperatursensor prüfen" in n["title"] for n in notes)
+    overview = room.sensor_overview()
+    assert next(o for o in overview if o["entity_id"] == "sensor.bad_dev_temp")["excluded"]
+
+    # it reports again -> healthy again
+    hass.states.async_set("sensor.bad_dev_batt", "79", {"device_class": "battery"})
+    await minutes(1)
+    assert "sensor.bad_dev_temp" not in room.health
+
+
+async def test_notifications_presence_groups(hass, setup):
+    area, calls, client, set_state, ws_factory = setup
+    got = {"papa": [], "mama": [], "kind": []}
+    for who in got:
+        async def _h(call, who=who):
+            got[who].append(dict(call.data))
+        hass.services.async_register("notify", f"mobile_app_{who}", _h)
+    assert await async_setup_component(hass, "notify", {"notify": [
+        {"platform": "group", "name": "familie", "services": [
+            {"action": "mobile_app_papa"}, {"action": "mobile_app_mama"}, {"action": "mobile_app_kind"}]},
+        {"platform": "group", "name": "eltern", "services": [{"action": "mobile_app_papa"}, {"action": "mobile_app_mama"}]},
+    ]})
+    await hass.async_block_till_done()
+    hass.states.async_set("person.papa", "home")
+    hass.states.async_set("person.mama", "not_home")
+    hass.states.async_set("person.kind", "home")
+    await client.send_json({"id": 80, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}]}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+    await mgr.async_save_settings({
+        "notify_quiet_start": "", "notify_quiet_end": "",
+        "notify_person_map": {"mobile_app_papa": "person.papa", "mobile_app_mama": "person.mama", "mobile_app_kind": "person.kind"},
+        "notify_targets": [
+            {"service": "familie", "events": ["mould_risk", "window_long"]},
+            {"service": "eltern", "events": ["sensor_problem", "mould_risk", "weekly_report"]},
+        ]})
+    n = mgr.notifier
+    assert n.group_members("familie") == ["mobile_app_papa", "mobile_app_mama", "mobile_app_kind"]
+    info = n.info()
+    assert info["eltern"]["group"] and info["mobile_app_mama"]["person"] == "person.mama"
+
+    # mould risk: papa (in both groups) once, kind once, mama is away -> queued
+    room.mould = SimpleNamespace(level="high")
+    await n.async_handle("mould_risk", area.id, {"surface_rh": 84})
+    assert len(got["papa"]) == 1 and len(got["kind"]) == 1 and not got["mama"]
+    # weekly report goes to everybody in "eltern", also away
+    await n.async_handle("weekly_report", None, {"text": "Bericht"})
+    assert len(got["mama"]) == 1 and len(got["kind"]) == 1
+    # a sensor problem that is fixed before mama comes home is not delivered
+    room.health["sensor.x"] = SimpleNamespace(kind="stale")
+    await n.async_handle("sensor_problem", area.id, {"entity_id": "sensor.x", "name": "X", "text": "meldet sich nicht"})
+    del room.health["sensor.x"]
+    # mama arrives -> mould message (still unresolved) is delivered, sensor problem is not
+    hass.states.async_set("person.mama", "home")
+    await hass.async_block_till_done()
+    await n.async_flush()
+    titles = [m["title"] for m in got["mama"]]
+    assert any("Schimmel" in t for t in titles) and not any("prüfen" in t for t in titles)
+    assert "(seit" in got["mama"][-1]["message"]
+
+    # window open too long while nobody is home -> everybody gets it
+    for p in ("person.papa", "person.mama", "person.kind"):
+        hass.states.async_set(p, "not_home")
+    before = {k: len(v) for k, v in got.items()}
+    await n.async_handle("window_long", area.id, {"minutes": 20})
+    assert all(len(got[k]) == before[k] + 1 for k in got)
+
+
+async def test_v08_energy_pv_profiles_assist(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    reg = er.async_get(hass)
+    co2 = reg.async_get_or_create("sensor", "test", "co2", suggested_object_id="bad_co2")
+    reg.async_update_entity(co2.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.bad_co2", "1300", {"device_class": "carbon_dioxide"})
+    hass.states.async_set("sensor.tank1", "1500", {"unit_of_measurement": "L"})
+    hass.states.async_set("sensor.tank2", "1500", {"unit_of_measurement": "L"})
+    hass.states.async_set("sensor.grid", "3600", {"unit_of_measurement": "W"})
+    hass.states.async_set("switch.heizstab", "off")
+    hass.states.async_set("climate.klima_bad", "off", {"hvac_modes": ["off", "heat", "cool"], "temperature": 22})
+    hass.states.async_set("input_boolean.heizsaison", "off")
+    hass.states.async_set("input_select.heizprofil", "Normal", {"options": ["Normal", "Homeoffice"]})
+    switched, notes = [], []
+
+    async def _sw(call):
+        switched.append((call.service, call.data["entity_id"]))
+        eid = call.data["entity_id"]
+        hass.states.async_set(eid, "on" if call.service == "turn_on" else "off")
+
+    async def _ac(call):
+        st = hass.states.get("climate.klima_bad")
+        attrs = dict(st.attributes)
+        if call.service == "set_hvac_mode":
+            hass.states.async_set("climate.klima_bad", call.data["hvac_mode"], attrs)
+        else:
+            attrs["temperature"] = call.data["temperature"]
+            hass.states.async_set("climate.klima_bad", st.state, attrs)
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("homeassistant", "turn_on", _sw)
+    hass.services.async_register("homeassistant", "turn_off", _sw)
+    hass.services.async_register("notify", "mobile_app_x", _notify)
+    mgr = hass.data[DOMAIN]["manager"]
+    sched = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    ho = {d: [{"start": "00:00", "temp": 22.5}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 90, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": sched, "profiles": {"Homeoffice": ho},
+        "ac_entity": "climate.klima_bad", "ac_power": 900}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    room = mgr.rooms[area.id]
+    # climate service calls on the AC go through the real climate integration – route them
+    orig = room.manager.pv._call
+
+    async def _pv_call(domain, service, data):
+        if domain == "climate":
+            return await _ac(ServiceCall(hass, domain, service, data))
+        return await orig(domain, service, data)
+
+    room.manager.pv._call = _pv_call
+    await mgr.async_save_settings({
+        "oil_entities": ["sensor.tank1", "sensor.tank2"], "oil_price": 1.1, "oil_warn_litres": 2980,
+        "rod_entity": "switch.heizstab", "rod_power": 3000, "pv_enabled": True, "pv_grid_entity": "sensor.grid",
+        "pv_min_on": 1, "season_entity": "input_boolean.heizsaison", "valve_exercise_time": "00:00",
+        "profiles": ["Normal", "Homeoffice"], "profile_entity": "input_select.heizprofil",
+        "notify_targets": [{"service": "mobile_app_x", "events": ["oil_low", "weekly_report"]}],
+        "weekly_report_day": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][dt_util.now().weekday()],
+        "weekly_report_time": "00:00", "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
+
+    async def tick(n=1):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # minute tick: automatic valve exercise (out of season, overdue) + weekly report  (regression v0.5)
+    await tick(1)
+    assert mgr.store.runtime.get("exercise", {}).get("reason") == "auto"
+    assert any(n["title"] == "Heizung – Wochenbericht" for n in notes)
+    # CO2 1300 ppm -> ventilation recommended even without humidity sensor
+    assert room.advice.recommended and "CO₂" in room.advice.reason
+
+    # PV: 3600 W export -> heating rod on after delay
+    await tick(5)
+    assert ("turn_on", "switch.heizstab") in switched
+    # rod draws 3000 W -> export 600; more sun: 1300 W export -> AC heats with PV, radiator lowered
+    hass.states.async_set("sensor.grid", "1300", {"unit_of_measurement": "W"})
+    await tick(5)
+    assert hass.states.get("climate.klima_bad").state == "heat"
+    assert room.status()["pv_ac"]
+    # season off, so the room is off anyway; switch season on to see the PV reduction
+    hass.states.async_set("input_boolean.heizsaison", "on")
+    await tick(1)
+    assert room.decision.reason == "pv" and room.decision.temp == 19.0     # 21 - 2
+
+    # profile via input_select -> Homeoffice schedule
+    hass.states.async_set("input_select.heizprofil", "Homeoffice", {"options": ["Normal", "Homeoffice"]})
+    await hass.async_block_till_done()
+    assert room.scheduled.temp == 22.5
+
+    # oil: consumption, low warning
+    hass.states.async_set("sensor.tank1", "1480", {"unit_of_measurement": "L"})
+    await tick(1)
+    st = mgr.energy.status()
+    assert st["level"] == 2980 and st["today"] == 20 and st["month_cost"] == 22.0
+    assert any("Heizöl" in n["title"] for n in notes)
+    assert hass.states.get("sensor.smartheat_house_oil_consumption").state == "20.0"
+
+    # export / import round trip
+    client = await ws_factory(hass)
+    await client.send_json({"id": 91, "type": "smartheat/export"})
+    exp = (await client.receive_json())["result"]
+    assert exp["rooms"][area.id]["ac_entity"] == "climate.klima_bad"
+    await client.send_json({"id": 92, "type": "smartheat/import", "data": exp})
+    assert (await client.receive_json())["success"]
+
+    # Assist intent
+    from homeassistant.helpers import intent
+    resp = await intent.async_handle(hass, "test", "SmartHeatTemperature", {"area": {"value": area.id}})
+    assert "Bad" in resp.speech["plain"]["speech"]

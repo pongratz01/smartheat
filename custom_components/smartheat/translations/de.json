@@ -1,0 +1,154 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "SmartHeat",
+        "description": "Raumbasierte Heizungssteuerung. Nach der Einrichtung wird alles im Bereich „Heizung“ in der Seitenleiste eingestellt."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "SmartHeat ist bereits eingerichtet."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "disabled": "Nicht gesteuert",
+          "room_off": "Aus",
+          "window": "Fenster offen",
+          "override": "Manuell",
+          "summer": "Sommerpause",
+          "preheat": "Vorheizen",
+          "night": "Nachtabsenkung",
+          "schedule": "Heizplan",
+          "vacation": "Urlaub",
+          "away": "Niemand zu Hause",
+          "exercise": "Ventilschutz",
+          "season_off": "Heizpause",
+          "pv": "Heizt mit Sonnenstrom"
+        }
+      },
+      "target": {
+        "name": "Solltemperatur"
+      },
+      "temperature": {
+        "name": "Raumtemperatur"
+      },
+      "humidity": {
+        "name": "Luftfeuchtigkeit"
+      },
+      "mould": {
+        "name": "Schimmelrisiko",
+        "state": {
+          "low": "Gering",
+          "elevated": "Erhöht",
+          "high": "Hoch"
+        }
+      },
+      "heating_minutes": {
+        "name": "Heizdauer heute"
+      },
+      "window_minutes": {
+        "name": "Fenster offen heute"
+      },
+      "house_heating_minutes": {
+        "name": "Heizdauer heute (alle Räume)"
+      },
+      "house_outdoor_temperature": {
+        "name": "Außentemperatur"
+      },
+      "house_oil_level": {
+        "name": "Heizöl im Tank"
+      },
+      "house_oil_consumption": {
+        "name": "Heizölverbrauch"
+      },
+      "house_oil_reach": {
+        "name": "Heizöl reicht noch"
+      },
+      "house_pv_heat_energy": {
+        "name": "Mit Sonnenstrom geheizt"
+      }
+    },
+    "binary_sensor": {
+      "heating": {
+        "name": "Heizt"
+      },
+      "ventilate": {
+        "name": "Lüften empfohlen"
+      }
+    }
+  },
+  "services": {
+    "boost": {
+      "name": "Boost",
+      "description": "Heizt einen Raum für kurze Zeit kräftig auf.",
+      "fields": {
+        "area": {
+          "name": "Raum",
+          "description": "Ein oder mehrere Räume."
+        },
+        "temperature": {
+          "name": "Temperatur",
+          "description": "Leer = Boost-Temperatur aus den Einstellungen."
+        },
+        "minutes": {
+          "name": "Dauer",
+          "description": "Leer = Boost-Dauer aus den Einstellungen."
+        },
+        "floor": {
+          "name": "Etage",
+          "description": "Alle Räume dieser Etage."
+        }
+      }
+    },
+    "reset": {
+      "name": "Zurück zum Heizplan",
+      "description": "Beendet Boost und manuelle Änderungen.",
+      "fields": {
+        "area": {
+          "name": "Raum",
+          "description": "Ein oder mehrere Räume."
+        },
+        "floor": {
+          "name": "Etage",
+          "description": "Alle Räume dieser Etage."
+        }
+      }
+    },
+    "vacation_start": {
+      "name": "Urlaub starten",
+      "description": "Startet den Urlaubsmodus sofort.",
+      "fields": {
+        "end": {
+          "name": "Rückkehr",
+          "description": "Bis dahin ist es wieder warm. Leer = bis „Urlaub beenden“."
+        },
+        "temperature": {
+          "name": "Temperatur im Urlaub",
+          "description": "Leer = Wert aus den Einstellungen."
+        }
+      }
+    },
+    "vacation_stop": {
+      "name": "Urlaub beenden",
+      "description": "Beendet den geplanten Urlaubsmodus."
+    },
+    "valve_exercise": {
+      "name": "Ventilschutz ausführen",
+      "description": "Öffnet alle Thermostate für einige Minuten ganz und schließt sie danach wieder."
+    },
+    "set_profile": {
+      "name": "Heizprofil wählen",
+      "description": "Schaltet das aktive Heizprofil um.",
+      "fields": {
+        "profile": {
+          "name": "Profil",
+          "description": "Name des Profils, z. B. Homeoffice."
+        }
+      }
+    }
+  }
+}

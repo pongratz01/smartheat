@@ -1,0 +1,217 @@
+"""Unit tests for the pure SmartHeat logic."""
+from datetime import datetime
+
+import pytest
+
+from custom_components.smartheat.device_schedule import to_aqara_e1, to_sonoff_trvzb
+from custom_components.smartheat.engine import RoomInputs, decide
+from custom_components.smartheat.schedule import (
+    default_schedule,
+    effective_day,
+    parse_hm,
+    scheduled_state,
+    validate_schedule,
+)
+
+NIGHT = {"enabled": True, "start": "22:30", "end": "05:30", "temp": 16.0}
+
+
+def test_parse_and_validate():
+    assert parse_hm("06:30") == 390
+    with pytest.raises(ValueError):
+        parse_hm("25:00")
+    clean = validate_schedule({"mon": [{"start": "06:00", "temp": 21}]})
+    assert clean["mon"][0] == {"start": "00:00", "temp": 21.0}
+    with pytest.raises(ValueError):
+        validate_schedule({"mon": [{"start": "00:00", "temp": 50}]})
+
+
+def test_night_setback_caps_schedule():
+    pts = effective_day(default_schedule(), NIGHT, 0)
+    assert pts == [(0, 16.0), (330, 17.0), (360, 21.0), (1320, 17.0), (1350, 16.0)]
+
+
+def test_scheduled_state_next_change():
+    sched = default_schedule()
+    st = scheduled_state(sched, NIGHT, datetime(2026, 11, 30, 23, 0))  # Monday
+    assert st.temp == 16.0 and st.night
+    assert st.next_change == datetime(2026, 12, 1, 5, 30)
+    assert st.next_temp == 17.0
+
+
+def test_sonoff_reduces_to_six():
+    sched = default_schedule()
+    sched["mon"] = [{"start": f"{h:02d}:00", "temp": 17 + ((h // 2) % 2) * 3} for h in range(0, 24, 2)]
+    payload, warnings = to_sonoff_trvzb(sched, None)
+    mon = payload["weekly_schedule_monday"].split()
+    assert len(mon) <= 6 and mon[0].startswith("00:00/")
+    assert warnings
+    tue = payload["weekly_schedule_tuesday"]
+    assert tue == "00:00/17 06:00/21 22:00/17"
+
+
+def test_aqara_exactly_four_events():
+    payload, warnings = to_aqara_e1(default_schedule(), NIGHT)
+    days, *events = payload["schedule_settings"].split("|")
+    assert days == "mon,tue,wed,thu,fri,sat,sun"
+    assert len(events) == 4
+    times = [parse_hm(e.split(",")[0]) for e in events]
+    gaps = [(times[(i + 1) % 4] - times[i]) % 1440 for i in range(4)]
+    assert all(g >= 60 for g in gaps) and sum(gaps) == 1440
+
+
+def test_aqara_constant_profile_padded():
+    sched = {d: [{"start": "00:00", "temp": 20}] for d in default_schedule()}
+    payload, _ = to_aqara_e1(sched, None)
+    assert len(payload["schedule_settings"].split("|")) == 5
+
+
+def test_decide_priorities():
+    now = datetime(2026, 11, 30, 12, 0)
+    st = scheduled_state(default_schedule(), None, now)
+    base = dict(enabled=True, room_mode="auto", window_open=False, window_action="off",
+                frost_temp=7.0, scheduled=st)
+    assert decide(RoomInputs(**base), now).temp == 21.0
+    assert decide(RoomInputs(**{**base, "override_temp": 23.0}), now).reason == "override"
+    d = decide(RoomInputs(**{**base, "override_temp": 23.0, "window_open": True}), now)
+    assert d.reason == "window" and d.hvac == "off"
+    assert not decide(RoomInputs(**{**base, "enabled": False}), now).control
+
+
+def test_sonoff_confirmation_and_legacy():
+    from custom_components.smartheat.device_schedule import payload_confirmed, sonoff_legacy_payload
+    payload, _ = to_sonoff_trvzb(default_schedule(), None)
+    assert sonoff_legacy_payload(payload)["weekly_schedule"]["monday"] == payload["weekly_schedule_monday"]
+    state = {k: v.replace("/21", "/21.0") for k, v in payload.items()}
+    assert payload_confirmed("sonoff_trvzb", payload, state) is True
+    state["weekly_schedule_friday"] = "00:00/18"
+    assert payload_confirmed("sonoff_trvzb", payload, state) is False
+    assert payload_confirmed("sonoff_trvzb", payload, {"battery": 80}) is None
+    aq, _ = to_aqara_e1(default_schedule(), None)
+    z2m_style = aq["schedule_settings"].replace("6:00", "6:00")
+    assert payload_confirmed("aqara_e1", aq, {"schedule_settings": z2m_style}) is True
+
+
+def test_outdoor_influence():
+    now = datetime(2026, 11, 30, 5, 30)  # Monday, 30 min before 06:00 -> 21 °C
+    st = scheduled_state(default_schedule(), None, now)
+    base = dict(enabled=True, room_mode="auto", window_open=False, window_action="off",
+                frost_temp=7.0, scheduled=st, current_temp=19.0, heat_rate=2.0, preheat_max_minutes=120)
+    d = decide(RoomInputs(**base), now)
+    assert d.reason == "preheat" and d.temp == 21.0 and d.preheat_minutes == 70
+    d = decide(RoomInputs(**{**base, "current_temp": 20.5}), now)
+    assert d.reason == "schedule"  # only 25 min needed, not yet
+    assert decide(RoomInputs(**{**base, "summer": True}), now).hvac == "off"
+    d = decide(RoomInputs(**{**base, "preheat_max_minutes": 0, "cold_boost": 0.5}), now)
+    assert d.temp == 17.5 and d.boost == 0.5
+
+
+def test_humidity_physics():
+    from custom_components.smartheat.climate_calc import (
+        absolute_humidity, dew_point, mould_risk, ventilation_advice,
+    )
+    assert round(absolute_humidity(20, 50), 1) == 8.6
+    assert round(dew_point(20, 50), 1) == 9.3
+    risk = mould_risk(20, 65, -5, "old")       # surface 10 °C
+    assert risk.level == "high" and risk.surface_temp == 10.0
+    assert mould_risk(21, 45, 5).level == "low"
+    adv = ventilation_advice(21, 68, 2, 85)
+    assert adv.recommended and adv.minutes == 8
+    adv = ventilation_advice(24, 62, 26, 80)   # humid summer air outside
+    assert not adv.recommended and adv.level == "useless"
+
+
+def test_vacation_and_away():
+    from datetime import timedelta
+    now = datetime(2026, 11, 30, 12, 0)
+    st = scheduled_state(default_schedule(), None, now)
+    base = dict(enabled=True, room_mode="auto", window_open=False, window_action="off", frost_temp=7.0,
+                scheduled=st, current_temp=15.0, heat_rate=2.0, preheat_max_minutes=120)
+    end = now + timedelta(days=2)
+    d = decide(RoomInputs(**base, vacation_until=end, vacation_temp=15.0, vacation_return_temp=21.0), now)
+    assert d.reason == "vacation" and d.temp == 15.0
+    soon = end - timedelta(hours=3)   # needs 6 °C / 2 °C/h = 3 h + 10 min
+    d = decide(RoomInputs(**base, vacation_until=end, vacation_temp=15.0, vacation_return_temp=21.0), soon)
+    assert d.reason == "preheat" and d.temp == 21.0
+    d = decide(RoomInputs(**base, away=True, away_temp=17.0), now)
+    assert d.reason == "away" and d.temp == 17.0
+    d = decide(RoomInputs(**{**base, "override_temp": 22.0}, away=True), now)
+    assert d.reason == "override"
+
+
+def test_season_exercise_and_free_day():
+    from datetime import date
+    now = datetime(2026, 11, 30, 12, 0)   # Monday
+    st = scheduled_state(default_schedule(), None, now)
+    base = dict(enabled=True, room_mode="auto", window_open=True, window_action="off", frost_temp=7.0, scheduled=st)
+    d = decide(RoomInputs(**base, season_off=True), now)
+    assert d.reason == "season_off" and d.hvac == "off"        # window ignored
+    d = decide(RoomInputs(**{**base, "override_temp": 22.0}, season_off=True), now)
+    assert d.reason == "override" and d.temp == 22.0
+    d = decide(RoomInputs(**base, season_off=True, exercise=True), now)
+    assert d.reason == "exercise" and d.hvac == "heat" and d.temp == 30.0
+    # Monday as a holiday -> Sunday profile
+    sched = default_schedule()
+    sched["sun"] = [{"start": "00:00", "temp": 17}, {"start": "08:00", "temp": 22}]
+    at7 = datetime(2026, 11, 30, 7, 0)
+    assert scheduled_state(sched, None, at7).temp == 21.0
+    hol = scheduled_state(sched, None, at7, {date(2026, 11, 30): 6})
+    assert hol.temp == 17.0 and hol.next_change == datetime(2026, 11, 30, 8, 0) and hol.next_temp == 22.0
+
+
+def test_oil_ledger():
+    from custom_components.smartheat.energy import process_level, reach_days
+    st = {}
+    vals = [3000, 2992, 2995, 2985, 2986, 4800, 4790]
+    used = refill = 0.0
+    for v in vals:
+        u = process_level(st, v)
+        used += u.consumed
+        refill += u.refill
+    assert used == 15 + 10 and refill == 4800 - 2985
+    days = {f"2026-11-{d:02d}": {"oil": 12.0, "hdd": 12.0} for d in range(1, 15)}
+    assert round(reach_days(1200, days)) == 100
+
+
+def test_pv_surplus_controller():
+    from datetime import timedelta
+    from custom_components.smartheat.pv import Consumer, SurplusState, step
+    t = datetime(2026, 5, 1, 11, 0)
+    st = SurplusState()
+    cons = [Consumer("rod", 3000), Consumer("ac_wz", 900)]
+    on_all = []
+    for i in range(4):                                  # 3500 W export for 3+ minutes -> rod on
+        on, off = step(st, cons, 3500, t + timedelta(minutes=i))
+        on_all += on
+    assert on_all == ["rod"]
+    # rod draws 3000 -> export 500, AC needs 900+200 -> stays off
+    for i in range(4, 8):
+        on, _ = step(st, cons, 500, t + timedelta(minutes=i))
+        assert not on
+    # clouds: importing 800 W -> rod off after min_on (10 min) and off delay
+    offs = []
+    for i in range(8, 16):
+        _, off = step(st, cons, -800, t + timedelta(minutes=i))
+        offs += off
+    assert offs == ["rod"]
+    # not allowed -> off immediately
+    st2 = SurplusState(on={"ac_wz": t})
+    _, off = step(st2, [Consumer("ac_wz", 900, allowed=False)], 2000, t + timedelta(minutes=1))
+    assert off == ["ac_wz"]
+
+
+def test_schedule_suggestions():
+    from custom_components.smartheat.suggestions import apply, arrivals_by_weekday, suggest
+    tr = []
+    for week in range(4):     # Wednesdays: leave 07:30, back 18:10
+        d = datetime(2026, 11, 4 + 7 * week)
+        tr += [(d.replace(hour=7, minute=30), False), (d.replace(hour=18, minute=10), True)]
+    arr = arrivals_by_weekday(tr)
+    assert arr == {2: [1090] * 4}
+    sched = default_schedule()
+    sched["wed"] = [{"start": "00:00", "temp": 17}, {"start": "06:00", "temp": 21},
+                    {"start": "08:00", "temp": 18}, {"start": "15:00", "temp": 21}, {"start": "22:00", "temp": 17}]
+    sug = suggest(sched, arr)
+    assert sug[0]["day"] == "wed" and sug[0]["current"] == "15:00" and sug[0]["suggested"] == "17:15"
+    new = apply(sched, "wed", "15:00", "17:15")
+    assert {"start": "17:15", "temp": 21.0} in new["wed"]

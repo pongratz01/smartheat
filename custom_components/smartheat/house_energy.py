@@ -1,0 +1,275 @@
+"""Oil tracking (Oilfox & co.) and PV surplus heating (heating rod, air conditioners)."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+from .energy import KWH_PER_LITRE, hdd_minute, litres_per_hdd, process_level, reach_days
+from .pv import Consumer, SurplusState, step
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _float(hass: HomeAssistant, entity_id: str | None, attr: str | None = None) -> float | None:
+    st = hass.states.get(entity_id) if entity_id else None
+    if st is None or st.state in ("unavailable", "unknown"):
+        return None
+    try:
+        return float(st.attributes.get(attr) if attr else st.state)
+    except (TypeError, ValueError):
+        return None
+
+
+def _power_w(hass: HomeAssistant, entity_id: str | None) -> float | None:
+    value = _float(hass, entity_id)
+    if value is None:
+        return None
+    unit = (hass.states.get(entity_id).attributes.get("unit_of_measurement") or "W").lower()
+    return value * 1000 if unit == "kw" else value
+
+
+class EnergyTracker:
+    def __init__(self, hass: HomeAssistant, manager) -> None:
+        self.hass = hass
+        self.manager = manager
+
+    @property
+    def data(self) -> dict:
+        return self.manager.store.runtime.setdefault("energy", {"days": {}, "refills": [], "oil_total": 0.0, "pv_wh_total": 0.0})
+
+    def _day(self, now: datetime) -> dict:
+        days = self.data.setdefault("days", {})
+        key = now.date().isoformat()
+        if key not in days:
+            days[key] = {"oil": 0.0, "hdd": 0.0, "rod_wh": 0.0, "pv_wh": 0.0, "ac_pv_min": 0}
+            for old in sorted(days)[:-400]:
+                del days[old]
+        return days[key]
+
+    def level(self) -> float | None:
+        ids = self.manager.store.settings.get("oil_entities") or []
+        if not ids:
+            return None
+        values = [_float(self.hass, e) for e in ids]
+        if any(v is None for v in values):
+            return None
+        return round(sum(values), 1)
+
+    def tick(self, now: datetime, rod_on: bool, rod_by_pv: bool, ac_pv_rooms: int) -> None:
+        s = self.manager.store.settings
+        day = self._day(now)
+        day["hdd"] += hdd_minute(self.manager.outdoor_temp, float(s["hdd_base"]))
+        level = self.level()
+        if level is not None:
+            upd = process_level(self.data.setdefault("ledger", {}), level, float(s["oil_refill_threshold"]))
+            if upd.consumed:
+                day["oil"] += upd.consumed
+                self.data["oil_total"] = self.data.get("oil_total", 0.0) + upd.consumed
+            if upd.refill:
+                self.data.setdefault("refills", []).append({"date": now.date().isoformat(), "litres": round(upd.refill)})
+                self.data["refills"] = self.data["refills"][-20:]
+                self.manager.async_fire_event("oil_refill", None, litres=round(upd.refill))
+            self.data["level"] = level
+        # heating rod energy
+        if s.get("rod_entity"):
+            watts = _power_w(self.hass, s.get("rod_power_entity"))
+            if watts is None:
+                watts = float(s["rod_power"]) if rod_on else 0.0
+            day["rod_wh"] += watts / 60
+            if rod_by_pv:
+                day["pv_wh"] += watts / 60
+                self.data["pv_wh_total"] = self.data.get("pv_wh_total", 0.0) + watts / 60
+        if ac_pv_rooms:
+            day["ac_pv_min"] += ac_pv_rooms
+            ac_wh = ac_pv_rooms * float(s["ac_power_default"]) / 60
+            day["pv_wh"] += ac_wh
+            self.data["pv_wh_total"] = self.data.get("pv_wh_total", 0.0) + ac_wh
+        self._check_warning(now)
+
+    def _check_warning(self, now: datetime) -> None:
+        s = self.manager.store.settings
+        st = self.status()
+        if st["level"] is None:
+            return
+        low = st["level"] <= float(s["oil_warn_litres"]) or (st["reach_days"] is not None and st["reach_days"] <= float(s["oil_warn_days"]))
+        sent = self.data.get("warned")
+        if low and not sent:
+            self.data["warned"] = now.date().isoformat()
+            self.manager.async_fire_event("oil_low", None, litres=round(st["level"]), days=st["reach_days"])
+        elif not low and sent:
+            self.data.pop("warned", None)
+
+    def status(self) -> dict:
+        s = self.manager.store.settings
+        days = self.data.get("days", {})
+        level = self.data.get("level") if s.get("oil_entities") else None
+        price = float(s["oil_price"])
+        today = dt_util.now().date()
+        month_keys = [k for k in days if k.startswith(today.strftime("%Y-%m"))]
+        season_start = today.replace(month=7, day=1) if today.month >= 7 else today.replace(year=today.year - 1, month=7, day=1)
+        season_keys = [k for k in days if k >= season_start.isoformat()]
+        oil = lambda keys: round(sum(days[k].get("oil", 0.0) for k in keys), 1)  # noqa: E731
+        reach = reach_days(level, days)
+        lph = litres_per_hdd(days)
+        return {
+            "configured": bool(s.get("oil_entities")),
+            "level": level,
+            "reach_days": round(reach) if reach else None,
+            "reach_date": (today + timedelta(days=reach)).isoformat() if reach else None,
+            "today": oil([today.isoformat()]),
+            "month": oil(month_keys),
+            "season": oil(season_keys),
+            "month_cost": round(oil(month_keys) * price, 2),
+            "season_cost": round(oil(season_keys) * price, 2),
+            "season_kwh": round(oil(season_keys) * KWH_PER_LITRE),
+            "litres_per_hdd": round(lph, 2) if lph else None,
+            "pv_kwh_month": round(sum(days[k].get("pv_wh", 0.0) for k in month_keys) / 1000, 1),
+            "pv_saved_litres_month": round(sum(days[k].get("pv_wh", 0.0) for k in month_keys) / 1000 / KWH_PER_LITRE / 0.85, 1),
+            "refills": self.data.get("refills", [])[-5:],
+            "days": [{"date": k, **{kk: round(v, 2) for kk, v in days[k].items()}} for k in sorted(days)[-60:]],
+            "oil_total": round(self.data.get("oil_total", 0.0), 1),
+            "pv_kwh_total": round(self.data.get("pv_wh_total", 0.0) / 1000, 2),
+        }
+
+
+class PvController:
+    """Use solar surplus for the heating rod and air conditioners in heat mode."""
+
+    def __init__(self, hass: HomeAssistant, manager) -> None:
+        self.hass = hass
+        self.manager = manager
+        self.state = SurplusState()
+        self.surplus: float | None = None
+        self.blocked: str | None = None
+
+    @property
+    def settings(self) -> dict:
+        return self.manager.store.settings
+
+    @property
+    def managed(self) -> dict:
+        return self.manager.store.runtime.setdefault("pv_managed", {})
+
+    def read_surplus(self) -> float | None:
+        s = self.settings
+        value = _power_w(self.hass, s.get("pv_grid_entity"))
+        if value is None:
+            return None
+        return value if s.get("pv_grid_sign", "export_positive") == "export_positive" else -value
+
+    def ac_target(self, room) -> float | None:
+        if room.scheduled is None:
+            return None
+        return room.scheduled.base_temp + float(self.settings["pv_ac_boost"])
+
+    def consumers(self) -> list[Consumer]:
+        s = self.settings
+        out: list[Consumer] = []
+        rod: list[Consumer] = []
+        if s.get("rod_entity") and s.get("rod_pv", True):
+            water = _float(self.hass, s.get("rod_temp_entity"))
+            allowed = self.hass.states.get(s["rod_entity"]) is not None and (water is None or water < float(s["rod_max_temp"]))
+            rod.append(Consumer("rod", float(s["rod_power"]), allowed, float(s["pv_min_on"]), float(s["pv_min_off"])))
+        rooms: list[Consumer] = []
+        for area_id, room in self.manager.rooms.items():
+            ac = room.cfg.get("ac_entity")
+            if not ac or not room.cfg.get("ac_pv", True):
+                continue
+            st = self.hass.states.get(ac)
+            cid = f"ac:{area_id}"
+            target = self.ac_target(room)
+            cur = room.current_temperature
+            free = st is not None and st.state not in ("unavailable", "unknown") and (st.state == "off" or cid in self.managed)
+            allowed = bool(
+                free and room.cfg.get("enabled", True) and room.cfg.get("mode") != "off"
+                and not room._window_raw_open and target is not None and cur is not None
+                and cur < target and not self.manager.vacation_until()
+            )
+            rooms.append(Consumer(cid, float(room.cfg.get("ac_power") or s["ac_power_default"]), allowed,
+                                  float(s["pv_min_on"]), float(s["pv_min_off"])))
+        return rod + rooms if s.get("pv_priority", "rod_first") == "rod_first" else rooms + rod
+
+    async def async_tick(self, now: datetime) -> None:
+        s = self.settings
+        self.surplus = self.read_surplus()
+        enabled = bool(s.get("pv_enabled"))
+        self.blocked = None
+        soc = _float(self.hass, s.get("pv_battery_entity"))
+        if enabled and soc is not None and soc < float(s["pv_battery_min_soc"]) and not self.state.on:
+            self.blocked = f"Hausbatterie erst bei {soc:.0f} % – wartet bis {float(s['pv_battery_min_soc']):.0f} %"
+            enabled_for_start = False
+        else:
+            enabled_for_start = True
+        consumers = self.consumers()
+        if not enabled_for_start:
+            consumers = [c for c in consumers if c.cid in self.state.on]
+        on, off = step(self.state, consumers, self.surplus, now,
+                       margin=float(s["pv_margin"]), enabled=enabled)
+        for cid in off:
+            await self._switch(cid, False)
+        for cid in on:
+            await self._switch(cid, True)
+        # keep AC targets in line while running
+        for cid in self.state.on:
+            if cid.startswith("ac:"):
+                room = self.manager.rooms.get(cid[3:])
+                st = self.hass.states.get(room.cfg.get("ac_entity")) if room else None
+                target = self.ac_target(room) if room else None
+                if st and target and st.attributes.get("temperature") not in (None, target) and st.state == "heat":
+                    await self._call("climate", "set_temperature", {"entity_id": room.cfg["ac_entity"], "temperature": target})
+
+    async def _call(self, domain: str, service: str, data: dict) -> None:
+        try:
+            await self.hass.services.async_call(domain, service, data, blocking=True)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("SmartHeat PV: %s.%s fehlgeschlagen: %s", domain, service, err)
+
+    async def _switch(self, cid: str, on: bool) -> None:
+        s = self.settings
+        if cid == "rod":
+            await self._call("homeassistant", "turn_on" if on else "turn_off", {"entity_id": s["rod_entity"]})
+            self.manager.store.runtime["rod_by_pv"] = on
+        elif cid.startswith("ac:"):
+            room = self.manager.rooms.get(cid[3:])
+            ac = room.cfg.get("ac_entity") if room else None
+            if not ac:
+                self.managed.pop(cid, None)
+                return
+            if on:
+                await self._call("climate", "set_hvac_mode", {"entity_id": ac, "hvac_mode": "heat"})
+                await self._call("climate", "set_temperature", {"entity_id": ac, "temperature": self.ac_target(room)})
+                self.managed[cid] = dt_util.now().isoformat()
+            elif cid in self.managed:
+                st = self.hass.states.get(ac)
+                if st and st.state == "heat":
+                    await self._call("climate", "set_hvac_mode", {"entity_id": ac, "hvac_mode": "off"})
+                self.managed.pop(cid, None)
+            if room:
+                await room.async_evaluate()
+        self.manager.store.async_delay_save_runtime()
+        self.manager.async_fire_event("pv_switch", cid[3:] if cid.startswith("ac:") else None, consumer=cid, on=on)
+
+    def ac_active(self, area_id: str) -> bool:
+        return f"ac:{area_id}" in self.state.on
+
+    def rod_on(self) -> bool:
+        eid = self.settings.get("rod_entity")
+        st = self.hass.states.get(eid) if eid else None
+        return bool(st and st.state == "on")
+
+    def status(self) -> dict:
+        return {
+            "enabled": bool(self.settings.get("pv_enabled")),
+            "surplus": round(self.surplus) if self.surplus is not None else None,
+            "smoothed": round(self.state.smoothed) if self.state.smoothed is not None else None,
+            "running": list(self.state.on),
+            "blocked": self.blocked,
+            "rod_on": self.rod_on(),
+            "consumers": [
+                {"id": c.cid, "power": c.power, "allowed": c.allowed, "on": c.cid in self.state.on}
+                for c in self.consumers()
+            ],
+        }

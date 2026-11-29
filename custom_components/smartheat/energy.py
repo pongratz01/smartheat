@@ -1,0 +1,68 @@
+"""Oil consumption from tank level sensors (e.g. Oilfox), degree days, reach (no HA imports).
+
+Tank level readings jitter by a few litres and arrive irregularly (Oilfox: a few
+times per day). Consumption is therefore counted against a running *minimum*:
+only when the level drops below the lowest value seen since the last refill does
+the difference count as consumption. A rise of more than ``refill_threshold``
+litres is a refill.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+KWH_PER_LITRE = 10.0      # heating oil EL, lower heating value ≈ 10 kWh/l
+HDD_BASE = 15.0           # heating degree days base temperature (°C)
+
+
+@dataclass
+class OilUpdate:
+    consumed: float       # litres consumed by this reading
+    refill: float         # litres refilled by this reading (0 if none)
+
+
+def process_level(state: dict, level: float, refill_threshold: float = 50.0) -> OilUpdate:
+    """Update ``state`` ({"base": float|None}) with a new total level reading."""
+    base = state.get("base")
+    if base is None:
+        state["base"] = level
+        return OilUpdate(0.0, 0.0)
+    if level >= base + refill_threshold:
+        state["base"] = level
+        return OilUpdate(0.0, level - base)
+    if level < base:
+        state["base"] = level
+        return OilUpdate(base - level, 0.0)
+    return OilUpdate(0.0, 0.0)  # small rise = measurement noise
+
+
+def hdd_minute(t_out: float | None, base: float = HDD_BASE) -> float:
+    """Heating degree days contributed by one minute at outdoor temperature t_out."""
+    if t_out is None:
+        return 0.0
+    return max(0.0, base - t_out) / 1440.0
+
+
+def litres_per_hdd(days: dict, last_n: int = 30) -> float | None:
+    keys = sorted(days)[-last_n:]
+    oil = sum(days[k].get("oil", 0.0) for k in keys)
+    hdd = sum(days[k].get("hdd", 0.0) for k in keys)
+    if hdd < 5 or oil <= 0:
+        return None
+    return oil / hdd
+
+
+def reach_days(level: float | None, days: dict, assumed_hdd_per_day: float | None = None) -> float | None:
+    """How many days the oil lasts at the current weather (None if unknown)."""
+    if level is None or level <= 0:
+        return None
+    keys = sorted(days)[-7:]
+    hdd_day = assumed_hdd_per_day
+    if hdd_day is None:
+        vals = [days[k].get("hdd", 0.0) for k in keys]
+        hdd_day = sum(vals) / len(vals) if vals else None
+    lph = litres_per_hdd(days)
+    if lph and hdd_day and hdd_day > 0.5:
+        return level / (lph * hdd_day)
+    recent = [days[k].get("oil", 0.0) for k in sorted(days)[-14:]]
+    per_day = sum(recent) / len(recent) if recent else 0
+    return level / per_day if per_day > 0.5 else None

@@ -1,0 +1,154 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "SmartHeat",
+        "description": "Room based heating control. Configure everything in the Heating panel after setup."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "SmartHeat is already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "disabled": "Not controlled",
+          "room_off": "Off",
+          "window": "Window open",
+          "override": "Manual",
+          "summer": "Summer pause",
+          "preheat": "Pre-heating",
+          "night": "Night setback",
+          "schedule": "Schedule",
+          "vacation": "Vacation",
+          "away": "Nobody home",
+          "exercise": "Valve exercise",
+          "season_off": "Heating season off",
+          "pv": "Heating with solar power"
+        }
+      },
+      "target": {
+        "name": "Target temperature"
+      },
+      "temperature": {
+        "name": "Room temperature"
+      },
+      "humidity": {
+        "name": "Humidity"
+      },
+      "mould": {
+        "name": "Mould risk",
+        "state": {
+          "low": "Low",
+          "elevated": "Elevated",
+          "high": "High"
+        }
+      },
+      "heating_minutes": {
+        "name": "Heating time today"
+      },
+      "window_minutes": {
+        "name": "Window open today"
+      },
+      "house_heating_minutes": {
+        "name": "Heating time today (all rooms)"
+      },
+      "house_outdoor_temperature": {
+        "name": "Outdoor temperature"
+      },
+      "house_oil_level": {
+        "name": "Heating oil in tank"
+      },
+      "house_oil_consumption": {
+        "name": "Heating oil consumption"
+      },
+      "house_oil_reach": {
+        "name": "Heating oil lasts"
+      },
+      "house_pv_heat_energy": {
+        "name": "Heated with solar power"
+      }
+    },
+    "binary_sensor": {
+      "heating": {
+        "name": "Heating"
+      },
+      "ventilate": {
+        "name": "Ventilation recommended"
+      }
+    }
+  },
+  "services": {
+    "boost": {
+      "name": "Boost",
+      "description": "Heat a room up quickly for a short time.",
+      "fields": {
+        "area": {
+          "name": "Area",
+          "description": "One or more areas."
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Empty = boost temperature from the settings."
+        },
+        "minutes": {
+          "name": "Duration",
+          "description": "Empty = boost duration from the settings."
+        },
+        "floor": {
+          "name": "Floor",
+          "description": "All rooms on this floor."
+        }
+      }
+    },
+    "reset": {
+      "name": "Back to schedule",
+      "description": "End boost and manual changes.",
+      "fields": {
+        "area": {
+          "name": "Area",
+          "description": "One or more areas."
+        },
+        "floor": {
+          "name": "Floor",
+          "description": "All rooms on this floor."
+        }
+      }
+    },
+    "vacation_start": {
+      "name": "Start vacation",
+      "description": "Start vacation mode now.",
+      "fields": {
+        "end": {
+          "name": "Return",
+          "description": "Warm again by then. Empty = until stopped."
+        },
+        "temperature": {
+          "name": "Vacation temperature",
+          "description": "Empty = value from the settings."
+        }
+      }
+    },
+    "vacation_stop": {
+      "name": "Stop vacation",
+      "description": "End the planned vacation."
+    },
+    "valve_exercise": {
+      "name": "Run valve exercise",
+      "description": "Fully open all thermostats for a few minutes, then close them again."
+    },
+    "set_profile": {
+      "name": "Set heating profile",
+      "description": "Switch the active heating profile.",
+      "fields": {
+        "profile": {
+          "name": "Profile",
+          "description": "Name of the profile."
+        }
+      }
+    }
+  }
+}

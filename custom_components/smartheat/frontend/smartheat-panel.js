@@ -1,0 +1,1558 @@
+/* SmartHeat – Heizungs-Panel für Home Assistant. Vanilla Web Component, kein Build-Schritt. */
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const DAY_LABEL = { mon: "Mo", tue: "Di", wed: "Mi", thu: "Do", fri: "Fr", sat: "Sa", sun: "So" };
+const DAY_LONG = { mon: "Montag", tue: "Dienstag", wed: "Mittwoch", thu: "Donnerstag", fri: "Freitag", sat: "Samstag", sun: "Sonntag" };
+const KIND_LABEL = { sonoff_trvzb: "Sonoff TRVZB", aqara_e1: "Aqara E1", tado: "Tado", generic: "Anderes Thermostat" };
+const DEFAULT_DAY = [{ start: "00:00", temp: 17 }, { start: "06:00", temp: 21 }, { start: "22:00", temp: 17 }];
+const DEFAULT_SCHEDULE = () => Object.fromEntries(DAYS.map((d) => [d, DEFAULT_DAY.map((p) => ({ ...p }))]));
+const ICON = {
+  flame: '<path d="M12 2c1 3.5-1.5 5.5-1.5 8a2.5 2.5 0 0 0 5 0c0-1-.3-2-.8-2.8C17.6 9 19 11.6 19 14.5A7 7 0 0 1 5 14.5C5 9.5 10 7 12 2z"/>',
+  drop: '<path d="M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/>',
+  window: '<path d="M4 3h16v18H4zM12 3v18M4 12h16" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1" stroke="currentColor" stroke-width="1.8"/>',
+  hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11m0-6.5a1.5 1.5 0 0 1 3 0V11m0-5a1.5 1.5 0 0 1 3 0v8.5A6.5 6.5 0 0 1 10.5 21 5.5 5.5 0 0 1 5 17l-1.6-3.3a1.4 1.4 0 0 1 2.4-1.4L8 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+  clock: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  power: '<path d="M12 3v8M7 6.5a7 7 0 1 0 10 0" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>',
+  pause: '<rect x="6.5" y="5" width="3.5" height="14" rx="1"/><rect x="14" y="5" width="3.5" height="14" rx="1"/>',
+  rise: '<path d="M4 17l6-6 4 4 6-7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M15 8h5v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>',
+  minus: '<path d="M6 12h12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  plus: '<path d="M6 12h12M12 6v12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  back: '<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
+  split: '<path d="M12 4v16" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2.5"/><path d="M5 9l-3 3 3 3M19 9l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  alert: '<path d="M12 3l10 18H2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 10v5M12 17.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
+  suitcase: '<rect x="3" y="7" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+  person: '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 21a8 8 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="1.8"/>',
+  car: '<path d="M4 16V12l2-5h12l2 5v4M4 16h16M4 16v2M20 16v2M3 12h18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="7.5" cy="14" r="1"/><circle cx="16.5" cy="14" r="1"/>',
+  bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
+  leaf: '<path d="M5 19c0-8 5-13 15-14-1 10-6 15-14 15M5 19l7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+};
+const icon = (name, size = 18) => `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true">${ICON[name] || ""}</svg>`;
+
+const pm = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
+const fm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (t, d = 1) => (t == null || isNaN(t) ? "–" : Number(t).toFixed(d).replace(".", ","));
+const deg = (t) => (t == null ? "–" : `${num(t)} °C`);
+const todayIdx = () => (new Date().getDay() + 6) % 7;
+const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "");
+const dayWord = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso); const t = new Date(); const tm = new Date(); tm.setDate(t.getDate() + 1);
+  if (d.toDateString() === t.toDateString()) return "";
+  if (d.toDateString() === tm.toDateString()) return "morgen ";
+  return d.toLocaleDateString("de-DE", { weekday: "long" }) + " ";
+};
+const minutesText = (m) => (m == null ? "–" : m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h ${String(Math.round(m % 60)).padStart(2, "0")} min`);
+
+/* Warme Temperaturfarben für den Heizplan (kalt = gedecktes Blau, warm = Terrakotta) */
+const COLOR_STOPS = [[12, [66, 133, 214]], [16, [100, 165, 225]], [17, [150, 190, 220]], [18, [255, 193, 7]], [20, [255, 152, 0]], [22, [255, 112, 40]], [25, [221, 60, 40]]];
+function tempColor(t) {
+  const st = COLOR_STOPS;
+  if (t <= st[0][0]) return `rgb(${st[0][1]})`;
+  for (let i = 1; i < st.length; i++) {
+    if (t <= st[i][0]) {
+      const [t0, c0] = st[i - 1], [t1, c1] = st[i]; const f = (t - t0) / (t1 - t0);
+      return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * f)).join(",")})`;
+    }
+  }
+  return `rgb(${st[st.length - 1][1]})`;
+}
+
+function nightActive(night, m) {
+  if (!night || !night.enabled) return false;
+  const s = pm(night.start), e = pm(night.end);
+  if (s === e) return false;
+  return s < e ? m >= s && m < e : m >= s || m < e;
+}
+function normDay(points) {
+  const p = [...(points || [])].map((x) => ({ start: x.start, temp: Number(x.temp) })).sort((a, b) => pm(a.start) - pm(b.start));
+  if (!p.length) return [{ start: "00:00", temp: 17 }];
+  if (p[0].start !== "00:00") p.unshift({ start: "00:00", temp: p[0].temp });
+  return p.filter((x, i) => i === 0 || x.start !== p[i - 1].start);
+}
+function daySegments(schedule, night, day) {
+  const pts = normDay(schedule[day]); const vals = new Array(1440); const nights = new Array(1440).fill(false);
+  pts.forEach((p, i) => { const end = i + 1 < pts.length ? pm(pts[i + 1].start) : 1440; for (let m = pm(p.start); m < end; m++) vals[m] = p.temp; });
+  if (night && night.enabled) for (let m = 0; m < 1440; m++) if (nightActive(night, m) && night.temp < vals[m]) { vals[m] = Number(night.temp); nights[m] = true; }
+  const segs = [];
+  for (let m = 0; m < 1440; m++) {
+    const last = segs[segs.length - 1];
+    if (last && last.t === vals[m] && last.night === nights[m]) last.e = m + 1; else segs.push({ s: m, e: m + 1, t: vals[m], night: nights[m] });
+  }
+  return segs;
+}
+
+/* ----------------------------------------------------------------- styles */
+const STYLE = `
+:host { display:block; min-height:100vh;
+  --bg: #ffffff; --card: var(--card-background-color, #fff); --card2: var(--secondary-background-color, #f5f5f5);
+  --ink: var(--primary-text-color, #212121); --ink2: var(--secondary-text-color, #727272); --line: var(--divider-color, rgba(0,0,0,.12));
+  --accent: var(--primary-color, #03a9f4); --accent-ink: var(--text-primary-color, #fff);
+  --heatc: var(--state-climate-heat-color, #ff8100); --coolc: var(--state-climate-cool-color, #2b9af9);
+  --soft: rgba(127,127,127,.12); --sage: var(--success-color, #43a047); --sage-soft: rgba(67,160,71,.12);
+  --blue: var(--info-color, #039be5); --blue-soft: rgba(3,155,229,.12);
+  --warn: var(--warning-color, #ffa600); --warn-soft: rgba(255,166,0,.14); --bad: var(--error-color, #db4437); --bad-soft: rgba(219,68,55,.12);
+  --shadow: var(--ha-card-box-shadow, none); --radius: var(--ha-card-border-radius, 12px);
+  --s1:#257de0; --s2:#f47230; --ref:#8a8a8a; --grid: var(--divider-color, #e8e8e8);
+  --font: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif));
+  --serif: var(--font); --sans: var(--font);
+  background: var(--bg); color: var(--ink); font-family: var(--font); font-size:14px; -webkit-font-smoothing: antialiased; }
+:host(.dark) { --bg: var(--primary-background-color, #111111); --s1:#338ced; --s2:#e76624; --ref:#9c9c9c; }
+* { box-sizing:border-box; }
+.ic { vertical-align:-3px; flex:none; }
+button { font:inherit; color:inherit; }
+.top { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:14px 20px 6px; max-width:1180px; margin:0 auto; }
+.top h1 { font-weight:400; font-size:22px; margin:0; flex:1; }
+.iconbtn { background:none; border:none; width:40px; height:40px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; color:var(--ink); }
+.iconbtn:hover { background:var(--soft); }
+.nav { display:flex; gap:4px; }
+.nav button { border:none; background:none; padding:7px 14px; border-radius:999px; cursor:pointer; color:var(--ink2); }
+.nav button.on { background:var(--accent); color:var(--accent-ink); }
+.wrap { max-width:1180px; margin:0 auto; padding:8px 20px 90px; }
+.greet { color:var(--ink2); margin:0 0 14px; }
+.chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:18px; }
+.chip { display:inline-flex; align-items:center; gap:6px; background:var(--card); border:1px solid var(--line); border-radius:999px; padding:6px 12px; font-size:14px; }
+.chip b { font-weight:600; }
+.notes { display:flex; flex-direction:column; gap:8px; margin-bottom:20px; }
+.note { display:flex; gap:10px; align-items:flex-start; padding:12px 14px; border-radius:var(--radius); background:var(--card); border:1px solid var(--line); cursor:pointer; }
+.note .ico { width:32px; height:32px; border-radius:50%; display:flex; align-items:center; justify-content:center; flex:none; }
+.note.n-blue .ico { background:var(--blue-soft); color:var(--blue); } .note.n-warn .ico { background:var(--warn-soft); color:var(--warn); }
+.note.n-bad .ico { background:var(--bad-soft); color:var(--bad); } .note.n-sage .ico { background:var(--sage-soft); color:var(--sage); }
+.note .t { font-weight:600; } .note .d { color:var(--ink2); font-size:14px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:16px; }
+.card { background:var(--card); border-radius:var(--radius); box-shadow:var(--shadow); border:1px solid var(--line); padding:16px; }
+.room { display:flex; flex-direction:column; gap:12px; cursor:pointer; transition:transform .15s, box-shadow .15s; }
+.room:hover { transform:translateY(-2px); }
+.room-top { display:flex; gap:14px; align-items:center; }
+.room h2, .h2 { font-weight:500; font-size:17px; margin:0 0 2px; }
+.say { font-size:15px; } .sub { color:var(--ink2); font-size:14px; }
+.state-ico { display:inline-flex; align-items:center; gap:6px; }
+.heat { color:var(--heatc); } .cool { color:var(--blue); } .ok { color:var(--sage); } .warnc { color:var(--warn); } .badc { color:var(--bad); }
+.dial { flex:none; position:relative; }
+.dial .center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+.dial .cur { font-size:28px; font-weight:400; line-height:1; }
+.dial .cur small { font-size:15px; }
+.dial .tgt { font-size:12.5px; color:var(--ink2); margin-top:4px; }
+.room-foot { display:flex; align-items:center; gap:8px; }
+.round { width:38px; height:38px; border-radius:50%; border:1px solid var(--line); background:var(--card2); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
+.round:hover { background:var(--soft); border-color:var(--accent); }
+.pill { border:1px solid var(--line); background:var(--card2); border-radius:999px; padding:6px 12px; cursor:pointer; font-size:14px; }
+.pill:hover { border-color:var(--accent); }
+.hum { display:inline-flex; align-items:center; gap:5px; font-size:14px; color:var(--ink2); }
+.today { position:relative; height:10px; border-radius:6px; overflow:hidden; display:flex; background:var(--card2); }
+.today div { height:100%; }
+.night { background-image:repeating-linear-gradient(135deg, rgba(40,30,60,.28) 0 2px, transparent 2px 6px); }
+.nowline { position:absolute; top:0; bottom:0; width:2px; background:var(--ink); }
+.section { font-size:16px; font-weight:500; margin:26px 0 10px; }
+.more { display:flex; flex-wrap:wrap; gap:10px; }
+.more .card { padding:12px 16px; display:flex; align-items:center; gap:12px; border-radius:16px; }
+.btn { background:var(--accent); color:var(--accent-ink); border:none; padding:9px 18px; border-radius:999px; cursor:pointer; font-weight:600; }
+.btn:disabled { opacity:.45; cursor:default; }
+.btn.ghost { background:none; color:var(--accent); border:1px solid var(--line); font-weight:500; }
+.btn.ghost:hover { border-color:var(--accent); }
+.btn.danger { background:var(--bad); color:#fff; }
+.tabs { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0 16px; }
+.tabs button { border:1px solid var(--line); background:var(--card); padding:8px 16px; border-radius:999px; cursor:pointer; color:var(--ink2); white-space:nowrap; }
+.tabs button.on { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+.hero { display:flex; gap:22px; align-items:center; flex-wrap:wrap; }
+.hero .say { font-size:17px; }
+.toggles { display:flex; gap:18px; margin-left:auto; flex-wrap:wrap; }
+label.tg { display:inline-flex; align-items:center; gap:8px; cursor:pointer; }
+.switch { position:relative; width:42px; height:24px; display:inline-block; flex:none; }
+.switch input { opacity:0; width:0; height:0; }
+.switch span { position:absolute; inset:0; background:var(--line); border-radius:24px; transition:.2s; cursor:pointer; }
+.switch span::before { content:""; position:absolute; width:18px; height:18px; left:3px; top:3px; background:#fff; border-radius:50%; transition:.2s; box-shadow:0 1px 2px rgba(0,0,0,.2); }
+.switch input:checked + span { background:var(--sage); }
+.switch input:checked + span::before { transform:translateX(18px); }
+.switch input:disabled + span { opacity:.5; }
+.week { display:grid; grid-template-columns:30px 1fr; gap:7px 12px; align-items:center; }
+.week .d { font-weight:600; cursor:pointer; color:var(--ink2); } .week .d.sel { color:var(--accent); }
+.wbar { position:relative; height:28px; border-radius:9px; overflow:hidden; display:flex; cursor:pointer; background:var(--card2); }
+.wbar.sel { outline:2px solid var(--accent); outline-offset:2px; }
+.wbar div.s { height:100%; display:flex; align-items:center; justify-content:center; font-size:11.5px; color:#fff; text-shadow:0 0 2px rgba(0,0,0,.35); overflow:hidden; white-space:nowrap; }
+.wbar div.s + div.s { box-shadow: inset 2px 0 0 var(--card); }
+.ruler { position:relative; height:16px; font-size:11px; color:var(--ink2); }
+.ruler span { position:absolute; transform:translateX(-50%); }
+.legend { display:flex; flex-wrap:wrap; gap:14px; align-items:center; color:var(--ink2); font-size:13px; margin-top:10px; }
+.grad { width:110px; height:9px; border-radius:5px; background:linear-gradient(90deg, ${[12, 16, 17, 18, 20, 22, 25].map(tempColor).join(",")}); display:inline-block; }
+input[type=datetime-local] { width:200px; }
+.sw { width:22px; height:9px; border-radius:4px; display:inline-block; }
+.editor { margin-top:22px; padding-top:18px; border-top:1px dashed var(--line); }
+.dbar { position:relative; height:66px; border-radius:12px; background:var(--card2); touch-action:none; user-select:none; }
+.dbar .seg { position:absolute; top:0; bottom:0; display:flex; align-items:center; justify-content:center; color:#fff; font-size:15px; font-weight:500; text-shadow:0 0 2px rgba(0,0,0,.35); }
+.dbar .seg.first { border-radius:12px 0 0 12px; } .dbar .seg.last { border-radius:0 12px 12px 0; }
+.handle { position:absolute; top:-8px; bottom:-8px; width:18px; margin-left:-9px; cursor:ew-resize; z-index:2; display:flex; justify-content:center; }
+.handle::after { content:""; width:5px; height:100%; border-radius:3px; background:var(--card); box-shadow:0 0 0 1.5px var(--ink); }
+.handle:hover::after, .handle.drag::after { background:var(--accent); box-shadow:0 0 0 1.5px var(--accent); }
+.handle .tip { position:absolute; top:-26px; font-size:12px; background:#323232; color:#fff; padding:2px 7px; border-radius:6px; white-space:nowrap; }
+.pts { width:100%; border-collapse:collapse; margin-top:14px; }
+.pts td { padding:7px 4px; border-bottom:1px solid var(--line); }
+.dot { width:14px; height:14px; border-radius:50%; display:inline-block; }
+input, select { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:7px 10px; }
+input:focus, select:focus { outline:2px solid var(--accent); outline-offset:0; border-color:transparent; }
+input[type=number] { width:84px; } input[type=time] { width:112px; }
+.stepper { display:inline-flex; align-items:center; gap:4px; }
+.rows { display:grid; grid-template-columns:minmax(200px, 300px) 1fr; gap:14px 18px; align-items:center; }
+.rows .lbl small { display:block; color:var(--ink2); font-size:13px; margin-top:2px; }
+.hint { color:var(--ink2); font-size:13.5px; }
+.warn { color:var(--warn); font-size:13.5px; }
+.stack > * + * { margin-top:16px; }
+.therm { border:1px solid var(--line); border-radius:var(--radius); padding:14px; }
+.therm + .therm { margin-top:10px; }
+.therm-head { display:flex; align-items:center; gap:10px; }
+.therm-head .n { font-weight:600; flex:1; }
+details { margin-top:10px; } summary { cursor:pointer; color:var(--ink2); font-size:14px; }
+details[open] summary { margin-bottom:10px; }
+.checks { display:flex; flex-wrap:wrap; gap:8px 18px; margin-top:8px; }
+.badge { display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:999px; font-size:13px; }
+.badge.ok { background:var(--sage-soft); } .badge.warnb { background:var(--warn-soft); color:var(--warn); } .badge.badb { background:var(--bad-soft); color:var(--bad); }
+.savebar { position:fixed; left:0; right:0; bottom:0; display:flex; justify-content:center; pointer-events:none; z-index:5; }
+.savebar > div { pointer-events:auto; margin:0 16px 16px; background:#323232; color:#fff; border-radius:999px; padding:8px 8px 8px 18px; display:flex; gap:10px; align-items:center; box-shadow:0 6px 24px rgba(0,0,0,.25); }
+.savebar .btn.ghost { color:#fff; border-color:rgba(255,255,255,.35); }
+.toast { position:fixed; bottom:84px; left:50%; transform:translateX(-50%); background:#323232; color:#fff; padding:10px 18px; border-radius:12px; z-index:10; max-width:90vw; }
+.big { font-size:38px; font-weight:400; line-height:1; }
+.kv { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:12px; }
+.kv > div { background:var(--card2); border-radius:14px; padding:12px; }
+.kv .k { color:var(--ink2); font-size:13px; } .kv .v { font-size:19px; margin-top:4px; }
+.advice { display:flex; gap:12px; align-items:flex-start; border-radius:16px; padding:14px; }
+.advice.blue { background:var(--blue-soft); } .advice.sage { background:var(--sage-soft); } .advice.warn { background:var(--warn-soft); } .advice.bad { background:var(--bad-soft); }
+.meter { height:10px; border-radius:5px; background:linear-gradient(90deg, var(--warn) 0 25%, var(--sage) 25% 60%, var(--blue) 60% 70%, var(--bad) 70%); position:relative; margin:12px 0 4px; opacity:.85; }
+.meter i { position:absolute; top:-4px; width:4px; height:18px; border-radius:2px; background:var(--ink); }
+.dev { display:grid; grid-template-columns:1fr auto; gap:12px 16px; align-items:center; }
+.dev .lbl small { display:block; color:var(--ink2); font-size:13px; }
+.range { display:flex; gap:6px; margin-bottom:12px; }
+.chart { position:relative; }
+.chart svg { display:block; width:100%; overflow:visible; }
+.chart .tip { position:absolute; pointer-events:none; background:var(--card); border:1px solid var(--line); box-shadow:var(--shadow); border-radius:10px; padding:8px 10px; font-size:13px; white-space:nowrap; display:none; z-index:3; }
+.chart .tip b { font-weight:600; }
+.clegend { display:flex; gap:16px; flex-wrap:wrap; font-size:13px; color:var(--ink2); margin:4px 0 8px; }
+.clegend span { display:inline-flex; align-items:center; gap:6px; }
+.empty { color:var(--ink2); font-size:14px; padding:20px 0; text-align:center; }
+table.data { width:100%; border-collapse:collapse; font-size:14px; }
+table.data td, table.data th { padding:6px 4px; border-bottom:1px solid var(--line); text-align:left; }
+table.data td.r, table.data th.r { text-align:right; }
+@media (max-width: 640px) {
+  .wrap { padding:6px 12px 90px; } .top { padding:10px 12px 4px; } .top h1 { font-size:22px; }
+  .nav { order:3; width:100%; } .nav button { flex:1; padding:7px 6px; }
+  .rows { grid-template-columns:1fr; gap:6px 0; } .rows > .lbl { margin-top:10px; }
+  .grid { grid-template-columns:1fr; } .toggles { margin-left:0; }
+  .pts .until, .pts .unit { display:none; } input[type=number] { width:64px; padding:7px 6px; } input[type=time] { width:92px; padding:7px 6px; }
+  .pts td { padding:6px 1px; } .pts .round, .pts .iconbtn { width:30px; height:30px; } .stepper { gap:2px; }
+  .handle { width:28px; margin-left:-14px; } .wbar div.s { font-size:0; }
+}`;
+
+/* ----------------------------------------------------------------- charts */
+function niceTicks(min, max, count = 4) {
+  if (min === max) { min -= 1; max += 1; }
+  const span = max - min; const step0 = span / count; const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * mag).find((s) => span / s <= count) || 10 * mag;
+  const lo = Math.floor(min / step) * step; const hi = Math.ceil(max / step) * step; const ticks = [];
+  for (let v = lo; v <= hi + 1e-9; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+
+/** series: [{name, color, dash, step, points:[[ms, value]]}] */
+function lineChart(id, series, opts = {}) {
+  const W = 720, H = opts.height || 220, L = 40, R = 12, T = 10, B = 26;
+  const all = series.flatMap((s) => s.points);
+  if (!all.length) return `<div class="empty">Noch keine Daten. Home Assistant sammelt sie ab jetzt, die ersten Werte erscheinen nach etwa einer Stunde.</div>`;
+  const xs = all.map((p) => p[0]); const ys = all.map((p) => p[1]).concat(opts.refY != null ? [opts.refY] : []);
+  const x0 = opts.x0 ?? Math.min(...xs), x1 = opts.x1 ?? Math.max(...xs);
+  const ticks = niceTicks(Math.min(...ys), Math.max(...ys));
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const X = (t) => L + ((t - x0) / (x1 - x0 || 1)) * (W - L - R); const Y = (v) => T + (1 - (v - y0) / (y1 - y0 || 1)) * (H - T - B);
+  const days = (x1 - x0) / 864e5;
+  const xt = []; const d0 = new Date(x0);
+  if (days <= 1.5) { d0.setMinutes(0, 0, 0); for (let t = d0.getTime(); t <= x1; t += 36e5) if (new Date(t).getHours() % 6 === 0 && t >= x0) xt.push([t, fm(new Date(t).getHours() * 60)]); }
+  else { d0.setHours(0, 0, 0, 0); const stepD = days > 14 ? 7 : 1; for (let t = d0.getTime() + 864e5; t <= x1; t += 864e5 * stepD) xt.push([t, new Date(t).toLocaleDateString("de-DE", days > 14 ? { day: "numeric", month: "numeric" } : { weekday: "short" })]); }
+  const path = (s) => {
+    let d = ""; let prev = null;
+    for (const [t, v] of s.points) {
+      const gap = prev && t - prev[0] > (opts.gapMs || 3 * 36e5);
+      if (!prev || gap) d += `M${X(t).toFixed(1)},${Y(v).toFixed(1)}`;
+      else if (s.step) d += `H${X(t).toFixed(1)}V${Y(v).toFixed(1)}`;
+      else d += `L${X(t).toFixed(1)},${Y(v).toFixed(1)}`;
+      prev = [t, v];
+    }
+    return d;
+  };
+  return `<div class="clegend">${series.map((s) => `<span><svg width="22" height="8"><line x1="1" y1="4" x2="21" y2="4" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="4 3"' : ""} stroke-linecap="round"/></svg>${esc(s.name)}</span>`).join("")}
+      ${opts.refY != null ? `<span><svg width="22" height="8"><line x1="1" y1="4" x2="21" y2="4" stroke="var(--bad)" stroke-width="1.5" stroke-dasharray="2 3"/></svg>${esc(opts.refLabel || "")}</span>` : ""}</div>
+    <div class="chart" data-chart="${id}">
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">
+      ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join("")}
+      ${opts.refY != null ? `<line x1="${L}" x2="${W - R}" y1="${Y(opts.refY)}" y2="${Y(opts.refY)}" stroke="var(--bad)" stroke-width="1.5" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : ""}
+      ${series.map((s) => `<path d="${path(s)}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`).join("")}
+      <line class="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--ink2)" stroke-width="1" vector-effect="non-scaling-stroke" style="display:none"/>
+    </svg>
+    <div style="position:absolute;inset:0;pointer-events:none;font-size:11.5px;color:var(--ink2)">
+      ${ticks.map((v) => `<span style="position:absolute;left:0;top:${(Y(v) / H) * 100}%;transform:translateY(-50%)">${num(v, Number.isInteger(v) ? 0 : 1)}${opts.unit || ""}</span>`).join("")}
+      ${xt.map(([t, l]) => `<span style="position:absolute;left:${(X(t) / W) * 100}%;bottom:0;transform:translateX(-50%)">${l}</span>`).join("")}
+    </div>
+    <div class="tip"></div></div>`;
+}
+
+/** bars: [{label, value, tip}] */
+function barChart(id, bars, opts = {}) {
+  if (!bars.length || bars.every((b) => !b.value)) return `<div class="empty">${opts.emptyText || "Noch keine Daten für diesen Zeitraum."}</div>`;
+  const W = 720, H = opts.height || 190, L = 40, R = 8, T = 10, B = 26;
+  const ticks = niceTicks(0, Math.max(...bars.map((b) => b.value)));
+  const y1 = ticks[ticks.length - 1]; const bw = (W - L - R) / bars.length; const gap = Math.min(10, bw * 0.3);
+  const Y = (v) => T + (1 - v / y1) * (H - T - B);
+  const every = Math.ceil(bars.length / 10);
+  return `<div class="chart" data-chart="${id}">
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">
+      ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)" vector-effect="non-scaling-stroke"/>`).join("")}
+      ${bars.map((b, i) => { const w = Math.min(bw - gap, 46); const x = L + i * bw + (bw - w) / 2; const h = Math.max(0, H - B - Y(b.value)); const r = Math.min(4, w / 2, h);
+        return `<path data-i="${i}" d="M${x},${H - B}V${H - B - h + r}Q${x},${H - B - h} ${x + r},${H - B - h}H${x + w - r}Q${x + w},${H - B - h} ${x + w},${H - B - h + r}V${H - B}Z" fill="${opts.color || "var(--s2)"}"/>`; }).join("")}
+    </svg>
+    <div style="position:absolute;inset:0;pointer-events:none;font-size:11.5px;color:var(--ink2)">
+      ${ticks.map((v) => `<span style="position:absolute;left:0;top:${(Y(v) / H) * 100}%;transform:translateY(-50%)">${num(v, 0)}${opts.unit || ""}</span>`).join("")}
+      ${bars.map((b, i) => (i % every ? "" : `<span style="position:absolute;left:${((L + (i + 0.5) * bw) / W) * 100}%;bottom:0;transform:translateX(-50%)">${esc(b.label)}</span>`)).join("")}
+    </div><div class="tip"></div></div>`;
+}
+
+/* ----------------------------------------------------------------- panel */
+class SmartHeatPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this.st = { view: "home", tab: "plan", day: DAYS[todayIdx()], planFor: "room", snap: 15, range: "7d" };
+    this.config = null; this.status = { rooms: {}, house: {} }; this.candidates = []; this.draft = null; this.dirty = false;
+    this.devEnts = {}; this.charts = {};
+  }
+  set hass(hass) {
+    const first = !this._hass; this._hass = hass;
+    this.classList.toggle("dark", !!(hass.themes && hass.themes.darkMode));
+    if (first) this._init(); else this._live();
+  }
+  get hass() { return this._hass; }
+  set narrow(v) { this._narrow = v; }
+
+  async _init() {
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style><div id="root"><div class="wrap"><p class="greet">SmartHeat wird geladen …</p></div></div>`;
+    try {
+      [this.config, this.candidates, this.status] = await Promise.all([this.ws("smartheat/config"), this.ws("smartheat/candidates"), this.ws("smartheat/status")]);
+      this._unsub = await this.hass.connection.subscribeMessage((ev) => {
+        if (ev.area_id) this.status.rooms[ev.area_id] = ev.status;
+        if (ev.house) this.status.house = ev.house;
+        clearTimeout(this._lt); this._lt = setTimeout(() => this._live(), 150);
+      }, { type: "smartheat/subscribe" });
+    } catch (e) {
+      this.shadowRoot.getElementById("root").innerHTML = `<div class="wrap"><div class="card">SmartHeat konnte nicht geladen werden: ${esc(e.message || e)}</div></div>`;
+      return;
+    }
+    this.render();
+    this._loadSuggestions().then(() => { if (this.st.view === "home") this._live(); });
+  }
+  disconnectedCallback() { if (this._unsub) { this._unsub(); this._unsub = null; this._hass = null; } }
+  ws(type, extra = {}) { return this.hass.callWS({ type, ...extra }); }
+  get isAdmin() { return !!(this.hass.user && this.hass.user.is_admin); }
+  area(id) { return this.candidates.find((a) => a.area_id === id) || { name: id, climates: [], windows: [], temperature: [], humidity: [] }; }
+  name(eid) { const s = this.hass.states[eid]; return (s && s.attributes.friendly_name) || eid; }
+  rs(id) { return this.status.rooms[id] || null; }
+  toast(msg) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; this.shadowRoot.appendChild(t); setTimeout(() => t.remove(), 3200); }
+
+  go(view, extra = {}) {
+    if (this.dirty && !confirm("Deine Änderungen sind noch nicht gespeichert. Verwerfen?")) return;
+    if (view === "room") this.st.back = this.st.view === "room" ? this.st.back : this.st.view;
+    Object.assign(this.st, { view }, extra);
+    if (view === "room") {
+      const cfg = this.config.rooms[this.st.room];
+      this.draft = cfg ? clone(cfg) : this._newRoom(this.st.room); this.dirty = !cfg; this.st.planFor = "room";
+      if (!cfg) this.st.tab = "setup";
+    } else { this.draft = null; this.dirty = false; }
+    this.render(); window.scrollTo?.(0, 0);
+    if (view === "room" && this.st.tab === "device") this._loadDevice();
+    if ((view === "room" && this.st.tab === "setup") || view === "settings") this._loadHealth();
+    if (view === "settings") this.ws("smartheat/notify/info").then((i) => { this.config.notify_info = i; if (this.st.view === "settings") this.render(); }).catch(() => {});
+    if (view === "stats" || (view === "room" && this.st.tab === "stats")) this._loadStats();
+  }
+  _newRoom(areaId) {
+    const a = this.area(areaId);
+    return { area_id: areaId, enabled: true, mode: "auto",
+      thermostats: a.climates.map((c) => ({ entity_id: c.entity_id, kind: c.kind, z2m_name: c.z2m_name, device_backup: this.config.backup_kinds.includes(c.kind), offset: 0, schedule: null })),
+      window_sensors: null, temperature_sensors: null, humidity_sensors: null, window_open_delay: null, window_close_delay: null, window_action: "off",
+      schedule: DEFAULT_SCHEDULE(), night_setback: { enabled: false, start: "22:00", end: "06:00", temp: 17 }, humidity_max: null };
+  }
+  change(fn) { fn(this.draft); this.dirty = true; this.render(); }
+
+  /* -------------------------------------------------------------- texts */
+  sentence(s) {
+    if (!s) return { ico: "clock", cls: "", say: "Wird eingerichtet …", sub: "" };
+    const until = s.until ? `${dayWord(s.until)}${hhmm(s.until)}` : "";
+    const nextTxt = s.until && s.next_temp != null ? `Ab ${until} ${deg(s.next_temp)}` : "";
+    const reached = s.current_temperature != null && s.target != null && s.current_temperature >= s.target - 0.3;
+    switch (s.reason) {
+      case "window": return s.window_by_drop && !s.window_open
+        ? { ico: "window", cls: "cool", say: "Fenster offen? Die Temperatur fällt stark", sub: `Heizung pausiert bis ${hhmm(s.drop_until)} Uhr` }
+        : { ico: "window", cls: "cool", say: "Fenster offen – die Heizung macht Pause", sub: s.window_open_since ? `Seit ${hhmm(s.window_open_since)} Uhr` : "" };
+      case "room_off": return { ico: "power", cls: "", say: "Ausgeschaltet", sub: "Nur der Frostschutz ist aktiv" };
+      case "disabled": return { ico: "pause", cls: "", say: "Wird nicht von SmartHeat geregelt", sub: "" };
+      case "vacation": return { ico: "suitcase", cls: "cool", say: s.hvac === "off" ? "Urlaub – Heizung aus" : `Urlaub – ${deg(s.target)}`, sub: s.until ? `Bis ${until} Uhr – rechtzeitig warm zur Rückkehr` : "" };
+      case "away": return { ico: "person", cls: "cool", say: `Niemand zu Hause – ${deg(s.target)}`, sub: "Heizt wieder, sobald jemand heimkommt" };
+      case "season_off": return { ico: "pause", cls: "", say: "Heizpause – außerhalb der Heizsaison", sub: "Fenster werden ignoriert, Lüftungs- und Schimmelhinweise bleiben aktiv" };
+      case "exercise": return { ico: "rise", cls: "heat", say: "Ventilschutz läuft", sub: "Das Ventil öffnet kurz ganz und schließt dann wieder" };
+      case "summer": return { ico: "sun", cls: "warnc", say: "Sommerpause – draußen ist es warm genug", sub: "Heizt wieder, wenn es kühler wird" };
+      case "override": if (s.override && s.override.boost) return { ico: "flame", cls: "heat", say: `Boost auf ${deg(s.target)}`, sub: `Bis ${until} Uhr, dann wieder nach Plan` };
+        return { ico: "hand", cls: "heat", say: `Von Hand auf ${deg(s.target)} gestellt`, sub: s.until ? `Bis ${until} Uhr, dann wieder nach Plan` : "Bleibt so, bis du zum Plan zurückkehrst" };
+      case "preheat": return { ico: "rise", cls: "heat", say: `Heizt schon vor auf ${deg(s.target)}`, sub: `Damit es ${dayWord(s.until)}um ${hhmm(s.until)} Uhr warm ist` };
+      case "night": return { ico: "moon", cls: "cool", say: `Nachtruhe bei ${deg(s.target)}`, sub: nextTxt };
+      default:
+        if (s.heating && !reached) return { ico: "flame", cls: "heat", say: `Heizt auf ${deg(s.target)}`, sub: nextTxt };
+        return { ico: "leaf", cls: "ok", say: reached ? `Angenehm – ${deg(s.target)} gewünscht` : `Ziel ${deg(s.target)}`, sub: nextTxt };
+    }
+  }
+  greeting() { const h = new Date().getHours(); return h < 11 ? "Guten Morgen" : h < 18 ? "Guten Tag" : "Guten Abend"; }
+
+  dial(s, size = 112) {
+    const lo = 10, hi = 28, r = size / 2 - 9, c = size / 2, a0 = 135, sweep = 270;
+    const ang = (t) => a0 + (Math.min(hi, Math.max(lo, t)) - lo) / (hi - lo) * sweep;
+    const pt = (a) => [c + r * Math.cos((a * Math.PI) / 180), c + r * Math.sin((a * Math.PI) / 180)];
+    const arc = (a1, a2) => { const [x1, y1] = pt(a1), [x2, y2] = pt(a2); return `M${x1},${y1}A${r},${r} 0 ${a2 - a1 > 180 ? 1 : 0} 1 ${x2},${y2}`; };
+    const cur = s && s.current_temperature, tgt = s && s.hvac !== "off" ? s.target : null;
+    const col = !s ? "var(--line)" : s.reason === "window" || s.reason === "night" ? "var(--blue)" : s.heating ? "var(--heatc)" : "var(--sage)";
+    let tdot = "";
+    if (tgt != null) { const [x, y] = pt(ang(tgt)); tdot = `<circle cx="${x}" cy="${y}" r="6" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>`; }
+    return `<div class="dial" style="width:${size}px;height:${size}px"><svg width="${size}" height="${size}">
+        <path d="${arc(a0, a0 + sweep)}" fill="none" stroke="var(--card2)" stroke-width="10" stroke-linecap="round"/>
+        ${cur != null ? `<path d="${arc(a0, Math.max(a0 + 1, ang(cur)))}" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round"/>` : ""}
+        ${tdot}</svg>
+      <div class="center"><div class="cur">${cur != null ? num(cur) : "–"}<small>°</small></div>
+      <div class="tgt">${s && s.hvac === "off" ? "aus" : tgt != null ? `Ziel ${num(tgt)}°` : ""}</div></div></div>`;
+  }
+
+  /* -------------------------------------------------------------- render */
+  render() {
+    if (!this.config) return;
+    const root = this.shadowRoot.getElementById("root");
+    const v = this.st.view; let title = "Heizung", body = "";
+    if (v === "home") body = this._home();
+    else if (v === "stats") { title = "Statistik"; body = this._houseStats(); }
+    else if (v === "energy") { title = "Energie"; body = this._energy(); }
+    else if (v === "settings") { title = "Einstellungen"; body = this._settings(); }
+    else { title = this.area(this.st.room).name; body = this._room(); }
+    root.innerHTML = `
+      <div class="top">
+        ${v === "room" ? `<button class="iconbtn" data-act="back" title="Zurück">${icon("back", 22)}</button>` : `<button class="iconbtn" data-act="menu" title="Menü">${icon("menu", 22)}</button>`}
+        <h1>${esc(title)}</h1>
+        ${v !== "room" ? `<div class="nav">
+          <button class="${v === "home" ? "on" : ""}" data-act="nav" data-view="home">Räume</button>
+          <button class="${v === "stats" ? "on" : ""}" data-act="nav" data-view="stats">Statistik</button>
+          <button class="${v === "energy" ? "on" : ""}" data-act="nav" data-view="energy">Energie</button>
+          ${this.isAdmin ? `<button class="${v === "settings" ? "on" : ""}" data-act="nav" data-view="settings">Einstellungen</button>` : ""}</div>` : ""}
+      </div>
+      <div class="wrap">${body}</div>
+      ${v === "room" && this.isAdmin && this.dirty ? `<div class="savebar"><div>
+        <span>${this.config.rooms[this.st.room] ? "Änderungen noch nicht gespeichert" : "Raum ist noch nicht eingerichtet"}</span>
+        ${this.config.rooms[this.st.room] ? `<button class="btn ghost" data-act="reset">Verwerfen</button>` : ""}
+        <button class="btn" data-act="save">${this.config.rooms[this.st.room] ? "Speichern" : "Raum einrichten"}</button></div></div>` : ""}`;
+    this._bind(root);
+    this._bindCharts(root);
+  }
+
+  _live() {
+    if (!this.config) return;
+    const root = this.shadowRoot.getElementById("root");
+    const act = this.shadowRoot.activeElement;
+    if (this.st.view === "home") {
+      const g = root.querySelector("#home-live");
+      if (g && !(act && g.contains(act))) { g.innerHTML = this._homeLive(); this._bind(g); }
+    } else if (this.st.view === "room") {
+      const h = root.querySelector("#room-live");
+      if (h && !(act && h.contains(act))) { h.innerHTML = this._roomHero(); this._bind(h); }
+      const c = root.querySelector("#climate-live");
+      if (c) c.innerHTML = this._climateLive();
+    }
+  }
+
+  _bind(root) {
+    root.querySelectorAll("[data-act]").forEach((el) => {
+      const ev = el.tagName === "INPUT" || el.tagName === "SELECT" ? "change" : "click";
+      el.addEventListener(ev, (e) => { e.stopPropagation(); this._action(el.dataset.act, el, e); });
+    });
+    root.querySelectorAll("[data-drag]").forEach((el) => el.addEventListener("pointerdown", (e) => this._dragStart(e, el)));
+    const dbar = root.querySelector(".dbar");
+    if (dbar) dbar.addEventListener("dblclick", (e) => this._addPointAt(e, dbar));
+  }
+
+  /* -------------------------------------------------------------- home */
+  _home() {
+    return `<div id="home-live">${this._homeLive()}</div>`;
+  }
+
+  _roomsSettings() {
+    const configured = Object.keys(this.config.rooms);
+    const unconf = this.candidates.filter((a) => a.area_id && !configured.includes(a.area_id));
+    const withTherm = unconf.filter((a) => a.climates.length); const without = unconf.filter((a) => !a.climates.length);
+    const row = (a, btn) => `<div class="therm" style="display:flex;align-items:center;gap:12px">${icon("home")}<div style="flex:1"><div>${esc(a.name)}</div>
+        <div class="sub">${a.climates.length ? `${a.climates.length} Thermostat${a.climates.length > 1 ? "e" : ""}` : "kein Thermostat"}${a.windows.length ? ` · ${a.windows.length} Fenster/Tür` : ""}</div></div>${btn}</div>`;
+    return `<div class="card"><span class="h2">Räume</span>
+      <p class="hint">Räume aus Home Assistant, die SmartHeat regelt. Darunter Vorschläge für weitere Räume.</p>
+      ${configured.map((id) => row(this.area(id), `<button class="btn ghost" data-act="open" data-room="${esc(id)}" data-tab="setup">Öffnen</button>`)).join("") || `<p class="sub">Noch kein Raum eingerichtet.</p>`}
+      ${withTherm.length ? `<div class="section" style="margin-top:18px">Vorschläge – Räume mit Thermostat</div>${withTherm.map((a) => row(a, `<button class="btn" data-act="open" data-room="${esc(a.area_id)}">Einrichten</button>`)).join("")}` : ""}
+      ${without.length ? `<details><summary>Räume ohne Thermostat (${without.length})</summary>${without.map((a) => row(a, `<button class="btn ghost" data-act="open" data-room="${esc(a.area_id)}">Trotzdem einrichten</button>`)).join("")}</details>` : ""}
+    </div>`;
+  }
+
+  _homeLive() {
+    const h = this.status.house || {}; const ids = Object.keys(this.config.rooms);
+    const chips = [];
+    if (h.outdoor_temp != null) chips.push(`<span class="chip">${icon(h.outdoor_temp > 15 ? "sun" : "leaf")} Draußen <b>${deg(h.outdoor_temp)}</b>${h.outdoor_humidity != null ? ` · ${Math.round(h.outdoor_humidity)} %` : ""}</span>`);
+    if (h.avg_temperature != null) chips.push(`<span class="chip">${icon("home")} Drinnen im Schnitt <b>${deg(h.avg_temperature)}</b></span>`);
+    chips.push(`<span class="chip">${icon("flame")} ${h.rooms_heating ? `<b>${h.rooms_heating}</b> ${h.rooms_heating === 1 ? "Raum heizt" : "Räume heizen"}` : "Gerade heizt kein Raum"}</span>`);
+    if (h.presence === "away") chips.push(`<span class="chip">${icon("person")} Niemand zu Hause – abgesenkt</span>`);
+    else if (h.presence === "returning" && h.returning) chips.push(`<span class="chip heat">${icon("car")} ${esc(h.returning.name)} kommt heim${h.returning.eta ? ` (ca. ${h.returning.eta} min)` : ""}</span>`);
+    else if (h.presence === "home" && h.persons) { const home = h.persons.filter((p) => p.home).map((p) => p.name); if (home.length) chips.push(`<span class="chip">${icon("person")} Zu Hause: ${esc(home.join(", "))}</span>`); }
+    if (h.season_active === false) chips.push(`<span class="chip">${icon("pause")} Heizpause</span>`);
+    if (h.free_today) chips.push(`<span class="chip">${icon("leaf")} Heute frei: ${esc(h.free_today)} – Heizzeiten wie ${({ mon: "Montag", tue: "Dienstag", wed: "Mittwoch", thu: "Donnerstag", fri: "Freitag", sat: "Samstag", sun: "Sonntag" })[this.config.settings.free_day_profile] || "Sonntag"}</span>`);
+    if ((h.profiles || []).length > 1) chips.push(`<span class="chip">${icon("clock")} Profil:
+      ${this.isAdmin && !this.config.settings.profile_entity ? `<select data-act="setprofile" style="border:none;padding:0 4px;background:none;font-weight:600">${h.profiles.map((p) => `<option ${p === h.profile ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : `<b>${esc(h.profile)}</b>`}</span>`);
+    if (h.pv && h.pv.running && h.pv.running.length) chips.push(`<span class="chip heat">${icon("sun")} Sonnenstrom heizt: ${h.pv.running.map((c) => (c === "rod" ? "Heizstab" : `Klima ${esc(this.area(c.slice(3)).name)}`)).join(", ")}</span>`);
+    if (h.energy && h.energy.level != null) chips.push(`<span class="chip" data-act="nav" data-view="energy" style="cursor:pointer">${icon("drop")} Heizöl ${Math.round(h.energy.level).toLocaleString("de-DE")} l${h.energy.reach_days ? ` · reicht ~${h.energy.reach_days} Tage` : ""}</span>`);
+    if (h.heating_minutes_today) chips.push(`<span class="chip">${icon("clock")} Heute ${minutesText(h.heating_minutes_today)} Heizzeit</span>`);
+    return `<p class="greet">${this.greeting()}! ${ids.length ? "So sieht es bei dir zu Hause aus." : ""}</p>
+      <div class="chips">${chips.join("")}</div>
+      ${this._notes()}
+      ${ids.length ? this._floorsHtml(ids)
+        : `<div class="card"><div class="h2">Willkommen bei SmartHeat</div><p class="sub">Unter <b>Einstellungen → Räume</b> findest du die Räume aus Home Assistant und richtest sie mit einem Klick ein. Thermostate und Fenstersensoren werden automatisch erkannt.</p>${this.isAdmin ? `<button class="btn" data-act="nav" data-view="settings">Räume einrichten</button>` : ""}</div>`}`;
+  }
+
+  _floorsHtml(ids) {
+    const floors = (this.status.house.floors || []).filter((f) => f.rooms.some((r) => ids.includes(r)));
+    if (floors.length <= 1) return `<div class="grid">${ids.map((id) => this._roomCard(id)).join("")}</div>`;
+    return floors.map((f) => `<div style="display:flex;align-items:center;gap:8px;margin:18px 0 10px"><span class="section" style="margin:0;flex:1">${esc(f.name)}</span>
+      ${f.floor_id && this.isAdmin ? `<button class="pill" data-act="floorboost" data-floor="${esc(f.floor_id)}">${icon("flame", 14)} Etage Boost</button>
+      <button class="pill" data-act="floorreset" data-floor="${esc(f.floor_id)}">Etage zum Plan</button>` : ""}</div>
+      <div class="grid">${f.rooms.filter((r) => ids.includes(r)).map((id) => this._roomCard(id)).join("")}</div>`).join("");
+  }
+
+  _notes() {
+    const notes = []; const h = this.status.house || {};
+    for (const [id, s] of Object.entries(this.status.rooms)) {
+      const n = this.area(id).name;
+      if (s.mould && s.mould.level === "high") notes.push(["bad", "alert", `Schimmelgefahr im Raum ${n}`, `An kalten Wandstellen liegt die Feuchte bei etwa ${s.mould.surface_rh} %. ${s.ventilation && s.ventilation.recommended ? `Bitte ${s.ventilation.minutes} Minuten stoßlüften.` : "Etwas wärmer heizen hilft."}`, id]);
+      else if (s.ventilation && s.ventilation.recommended && !s.window_raw_open) notes.push([s.ventilation.level === "urgent" ? "warn" : "blue", "window", `${n}: Lüften empfohlen`, s.ventilation.reason, id]);
+      if (s.window_raw_open && s.window_raw_open_since) {
+        const mins = (Date.now() - new Date(s.window_raw_open_since)) / 6e4; const need = s.ventilation && s.ventilation.minutes ? s.ventilation.minutes : 10;
+        if (mins >= need) notes.push(["sage", "check", `${n}: Genug gelüftet`, `Das Fenster ist seit ${minutesText(mins)} offen – du kannst es wieder schließen.`, id]);
+      }
+      for (const i of s.health || []) {
+        if (i.role === "thermostat" && i.kind !== "stale") continue;
+        const ent = this.name(i.entity_id);
+        const role = { window: "Fenstersensor", temperature: "Temperatursensor", humidity: "Feuchtesensor", thermostat: "Thermostat" }[i.role] || "Sensor";
+        const ignored = ["unavailable", "stale", "implausible"].includes(i.kind) && (i.role === "temperature" || i.role === "humidity");
+        notes.push([i.kind === "battery" ? "warn" : "warn", "alert", `${n}: ${role} prüfen`, `${ent} ${i.text}.${ignored ? " Er wird bei der Regelung vorerst nicht verwendet." : ""}`, id]);
+      }
+      if (s.no_heat) notes.push(["bad", "flame", `${n}: Heizkörper wird nicht warm`, `Das Thermostat heizt seit ${s.no_heat.minutes} Minuten, der Raum bleibt bei ${deg(s.no_heat.temp)}. Läuft die Heizung? Ventil fest oder Luft im Heizkörper?`, id]);
+      for (const t of s.thermostats || []) {
+        if (t.device_push && t.device_push.status === "failed") notes.push(["warn", "alert", `${n}: Zeitplan nicht auf ${t.name} übertragen`, t.device_push.message, id]);
+        if (!t.available) notes.push(["warn", "alert", `${n}: ${t.name} ist nicht erreichbar`, "Batterie und Funkverbindung prüfen.", id]);
+        else if (t.mismatch) notes.push(["warn", "alert", `${n}: ${t.name} übernimmt die Temperatur nicht`, t.mismatch, id]);
+        if (t.battery != null && t.battery <= (this.config.settings.battery_low ?? 15)) notes.push(["warn", "alert", `${n}: Batterie von ${t.name} fast leer`, `Noch ${Math.round(t.battery)} %.`, id]);
+      }
+    }
+    if (h.vacation) {
+      const end = h.vacation.end ? `Bis ${new Date(h.vacation.end).toLocaleString("de-DE", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })} Uhr – zur Rückkehr ist es wieder warm.` : "Bis der Urlaubsmodus ausgeschaltet wird.";
+      notes.push(["blue", "suitcase", "Urlaubsmodus aktiv", h.vacation.source === "entity" ? `Eingeschaltet über „${this.name(this.config.settings.vacation_entity)}“. ${end}` : end, null, h.vacation.source === "entity" ? "vachelper" : "vacend"]);
+    }
+    for (const sr of h.slow_rooms || []) notes.push(["blue", "rise", `${this.area(sr.area_id).name} wird deutlich langsamer warm`, `Nur ${num(sr.rate)} °C pro Stunde (andere Räume ~${num(sr.median)}). Heizkörper entlüften oder hydraulischen Abgleich prüfen lassen.`, sr.area_id]);
+    if (this.suggestions && this.suggestions.length) notes.push(["blue", "clock", `${this.suggestions.length} Vorschlag${this.suggestions.length > 1 ? "e" : ""} für eure Heizzeiten`, "Aus euren Heimkehrzeiten gelernt – unter Einstellungen → Heizplan-Vorschläge.", null, "suggest"]);
+    if (h.energy && h.energy.level != null && h.energy.reach_days != null && h.energy.reach_days <= this.config.settings.oil_warn_days) notes.push(["warn", "drop", "Heizöl wird knapp", `Noch etwa ${Math.round(h.energy.level)} l – reicht bei diesem Wetter ~${h.energy.reach_days} Tage.`, null]);
+    if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
+    if (h.summer_active) notes.push(["sage", "sun", "Sommerpause aktiv", `Draußen im Schnitt ${deg(h.outdoor_avg)} – die Heizung bleibt aus.`, null]);
+    if (!notes.length) return "";
+    return `<div class="notes">${notes.map(([cls, ic, t, d, id, btn]) => `<div class="note n-${cls}" ${id ? `data-act="open" data-room="${esc(id)}" data-tab="${ic === "window" || t.includes("Schimmel") ? "climate" : t.includes("übernimmt") || t.includes("Batterie") || t.includes("erreichbar") || t.includes("übertragen") || t.includes("prüfen") ? "setup" : "plan"}"` : ""}>
+      <span class="ico">${icon(ic)}</span><div style="flex:1"><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>
+      ${btn === "suggest" ? `<button class="btn ghost" data-act="nav" data-view="settings">Ansehen</button>` : ""}
+      ${btn === "vacend" && this.isAdmin ? `<button class="btn ghost" data-act="vacend">Urlaub beenden</button>` : ""}
+      ${btn === "vachelper" && this.isAdmin ? `<button class="btn ghost" data-act="vachelperoff">Urlaub beenden</button>` : ""}</div>`).join("")}</div>`;
+  }
+
+  _roomCard(id) {
+    const cfg = this.config.rooms[id]; const s = this.rs(id); const a = this.area(id); const sen = this.sentence(s);
+    const now = new Date(); const nowM = now.getHours() * 60 + now.getMinutes();
+    const segs = daySegments(cfg.schedule, cfg.night_setback, DAYS[todayIdx()]);
+    const canAdjust = s && s.enabled && s.mode !== "off" && !["window", "exercise"].includes(s.reason);
+    return `<div class="card room" data-act="open" data-room="${esc(id)}">
+      <div class="room-top">${this.dial(s)}
+        <div style="flex:1;min-width:0"><h2>${esc(a.name)}</h2>
+          <div class="say state-ico ${sen.cls}">${icon(sen.ico)}<span>${esc(sen.say)}</span></div>
+          <div class="sub">${esc(sen.sub)}</div>
+          ${s && s.current_humidity != null ? `<div class="hum" style="margin-top:6px">${icon("drop", 15)} ${Math.round(s.current_humidity)} % · ${esc(s.humidity_word || "")}
+            ${s.ventilation && s.ventilation.recommended ? ` · <span class="warnc">lüften</span>` : ""}</div>` : ""}
+        </div></div>
+      <div class="today" title="Heizplan heute">${segs.map((g) => `<div class="${g.night ? "night" : ""}" style="width:${((g.e - g.s) / 14.4).toFixed(3)}%;background-color:${tempColor(g.t)}"></div>`).join("")}<span class="nowline" style="left:${(nowM / 14.4).toFixed(2)}%"></span></div>
+      <div class="room-foot">
+        ${canAdjust ? `<button class="round" data-act="ov" data-room="${esc(id)}" data-d="-0.5" title="Kühler">${icon("minus")}</button>
+        <button class="round" data-act="ov" data-room="${esc(id)}" data-d="0.5" title="Wärmer">${icon("plus")}</button>` : ""}
+        <span style="flex:1"></span>
+        ${s && s.override ? `<button class="pill" data-act="ovclear" data-room="${esc(id)}">Zurück zum Plan</button>` : canAdjust ? `<button class="pill" data-act="boost" data-room="${esc(id)}" title="${num(this.config.settings.boost_temp)} °C für ${this.config.settings.boost_minutes} Minuten">${icon("flame", 15)} Boost</button>` : ""}
+      </div></div>`;
+  }
+
+  /* -------------------------------------------------------------- room */
+  _room() {
+    const configured = !!this.config.rooms[this.st.room];
+    const tabs = configured
+      ? [["plan", "Heizzeiten"], ["climate", "Raumklima"], ["stats", "Statistik"], ["setup", "Einrichtung"], ["device", "Thermostat-Optionen"]]
+      : [["setup", "Einrichtung"], ["plan", "Heizzeiten"]];
+    let body = "";
+    if (this.st.tab === "plan") body = this._plan();
+    else if (this.st.tab === "climate") body = this._climate();
+    else if (this.st.tab === "stats") body = this._roomStats();
+    else if (this.st.tab === "device") body = this._device();
+    else body = this._setup();
+    return `<div class="card" id="room-live">${this._roomHero()}</div>
+      <div class="tabs">${tabs.map(([k, l]) => `<button class="${this.st.tab === k ? "on" : ""}" data-act="tab" data-tab="${k}">${l}</button>`).join("")}</div>
+      ${body}`;
+  }
+
+  _roomHero() {
+    const s = this.rs(this.st.room); const sen = this.sentence(s);
+    if (!s) return `<div class="say">Dieser Raum ist noch nicht eingerichtet.</div><div class="sub">Prüfe unten die Thermostate und Fenster. Mit „Raum einrichten“ übernimmt SmartHeat die Regelung.</div>`;
+    return `<div class="hero">${this.dial(s, 128)}
+      <div style="flex:1;min-width:220px">
+        <div class="say state-ico ${sen.cls}">${icon(sen.ico, 20)}<span>${esc(sen.say)}</span></div>
+        <div class="sub">${esc(sen.sub)}</div>
+        ${s.current_humidity != null ? `<div class="hum" style="margin-top:6px">${icon("drop", 15)} ${Math.round(s.current_humidity)} % Luftfeuchtigkeit · ${esc(s.humidity_word || "")}</div>` : ""}
+        ${s.reason !== "window" && s.enabled && s.mode !== "off" ? `<div class="room-foot" style="margin-top:10px">
+          <button class="round" data-act="ov" data-room="${esc(this.st.room)}" data-d="-0.5" title="Kühler">${icon("minus")}</button>
+          <button class="round" data-act="ov" data-room="${esc(this.st.room)}" data-d="0.5" title="Wärmer">${icon("plus")}</button>
+          ${s.override ? `<button class="pill" data-act="ovclear" data-room="${esc(this.st.room)}">Zurück zum Plan</button>` : `<button class="pill" data-act="boost" data-room="${esc(this.st.room)}">${icon("flame", 15)} Boost (${num(this.config.settings.boost_temp)} °C, ${this.config.settings.boost_minutes} min)</button>`}</div>` : ""}
+      </div>
+      ${this.isAdmin ? `<div class="toggles">
+        <label class="tg"><span class="switch"><input type="checkbox" data-act="enabled" ${this.draft.enabled ? "checked" : ""}><span></span></span> SmartHeat regelt</label>
+        <label class="tg"><span class="switch"><input type="checkbox" data-act="roomon" ${this.draft.mode !== "off" ? "checked" : ""}><span></span></span> Heizung an</label></div>` : ""}
+    </div>${s.error ? `<div class="warn" style="margin-top:8px">${esc(s.error)}</div>` : ""}`;
+  }
+
+  /* ---- Heizzeiten */
+  _sched() {
+    if (this.st.planFor === "room" && this.st.profile && this.st.profile !== "Normal") return (this.draft.profiles || {})[this.st.profile];
+    if (this.st.planFor === "room") return this.draft.schedule;
+    const t = this.draft.thermostats.find((x) => x.entity_id === this.st.planFor); return t && t.schedule;
+  }
+  _plan() {
+    const d = this.draft; const night = d.night_setback; const sched = this._sched();
+    const profs = this.config.settings.profiles || ["Normal"];
+    if (!this.st.profile || !profs.includes(this.st.profile)) this.st.profile = this.status.house.profile || "Normal";
+    const profSel = profs.length > 1 && this.st.planFor === "room" ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><span class="sub">Heizprofil</span>
+      ${profs.map((p) => `<button class="pill" style="${this.st.profile === p ? "background:var(--accent);color:var(--accent-ink);border-color:var(--accent)" : ""}" data-act="profedit" data-p="${esc(p)}">${esc(p)}${p === this.status.house.profile ? " (aktiv)" : ""}</button>`).join("")}</div>` : "";
+    if (profs.length > 1 && this.st.planFor === "room" && this.st.profile !== "Normal" && !(d.profiles || {})[this.st.profile]) {
+      return `<div class="card">${profSel}<p>Für das Profil „${esc(this.st.profile)}“ hat dieser Raum noch keine eigenen Heizzeiten – es gelten die normalen.</p>
+        <button class="btn" data-act="profcreate">Eigene Heizzeiten für „${esc(this.st.profile)}“ anlegen</button></div>`;
+    }
+    const sel = (d.thermostats.length > 1 || d.thermostats.some((t) => t.schedule) ? `<div style="margin-bottom:14px">
+      <select data-act="planfor"><option value="room" ${this.st.planFor === "room" ? "selected" : ""}>Heizzeiten für den ganzen Raum</option>
+      ${d.thermostats.map((t) => `<option value="${esc(t.entity_id)}" ${this.st.planFor === t.entity_id ? "selected" : ""}>Nur ${esc(this.name(t.entity_id))}${t.schedule ? " (eigene Zeiten)" : ""}</option>`).join("")}</select></div>` : "") + profSel;
+    if (!sched) return `<div class="card">${sel}<p>Dieses Thermostat richtet sich nach den Heizzeiten des Raums.</p><button class="btn" data-act="ownplan">Eigene Heizzeiten festlegen</button></div>`;
+    const now = new Date(); const nowM = now.getHours() * 60 + now.getMinutes();
+    const ruler = `<div></div><div class="ruler">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${h}</span>`).join("")}</div>`;
+    const rows = DAYS.map((day, i) => {
+      const segs = daySegments(sched, night, day);
+      return `<div class="d ${this.st.day === day ? "sel" : ""}" data-act="day" data-day="${day}">${DAY_LABEL[day]}</div>
+        <div class="wbar ${this.st.day === day ? "sel" : ""}" data-act="day" data-day="${day}">
+        ${segs.map((g) => `<div class="s ${g.night ? "night" : ""}" style="width:${((g.e - g.s) / 14.4).toFixed(3)}%;background-color:${tempColor(g.t)}" title="${fm(g.s)}–${g.e >= 1440 ? "24:00" : fm(g.e)} Uhr: ${num(g.t)} °C${g.night ? " (Nachtruhe)" : ""}">${g.e - g.s >= 100 ? num(g.t) + "°" : ""}</div>`).join("")}
+        ${i === todayIdx() ? `<span class="nowline" style="left:${(nowM / 14.4).toFixed(2)}%"></span>` : ""}</div>`;
+    }).join("");
+    return `<div class="card">${sel}
+      ${this.st.planFor !== "room" ? `<p class="hint">Eigene Heizzeiten für dieses Thermostat. Fenster, Nachtruhe und Handänderungen gelten weiter für den ganzen Raum. <button class="btn ghost" data-act="dropplan">Wieder Raum-Zeiten verwenden</button></p>` : ""}
+      <div class="week">${ruler}${rows}</div>
+      <div class="legend"><span>kühl</span><span class="grad"></span><span>warm</span><span class="sw night" style="background-color:${tempColor(16)}"></span><span>Nachtruhe</span><span>Zum Bearbeiten einen Tag antippen.</span>
+        ${this.st.planFor === "room" && this.isAdmin && Object.keys(this.config.rooms).filter((r) => r !== this.st.room).length ? `<span style="flex:1"></span><select data-act="copyroom"><option value="">Heizzeiten von anderem Raum übernehmen …</option>${Object.keys(this.config.rooms).filter((r) => r !== this.st.room).map((r) => `<option value="${esc(r)}">${esc(this.area(r).name)}</option>`).join("")}</select>` : ""}</div>
+      ${this._dayEditor(sched)}</div>
+    ${this.st.planFor === "room" ? this._nightCard() : ""}`;
+  }
+
+  _dayEditor(sched) {
+    const day = this.st.day; const pts = normDay(sched[day]);
+    const segHtml = pts.map((p, i) => { const s = pm(p.start), e = i + 1 < pts.length ? pm(pts[i + 1].start) : 1440;
+      return `<div class="seg ${i === 0 ? "first" : ""} ${i === pts.length - 1 ? "last" : ""}" data-seg="${i}" style="left:${s / 14.4}%;width:${(e - s) / 14.4}%;background-color:${tempColor(p.temp)}">${e - s >= 70 ? num(p.temp) + "°" : ""}</div>`; }).join("");
+    const handles = pts.slice(1).map((p, i) => `<div class="handle" data-drag="${i + 1}" style="left:${pm(p.start) / 14.4}%"><span class="tip">${p.start}</span></div>`).join("");
+    const rows = pts.map((p, i) => { const end = i + 1 < pts.length ? pts[i + 1].start : "24:00";
+      return `<tr><td><span class="dot" style="background:${tempColor(p.temp)}"></span></td>
+        <td>${i === 0 ? `<span class="sub">ab 00:00</span>` : `<input type="time" step="300" value="${p.start}" data-act="ptime" data-i="${i}">`}</td>
+        <td class="until sub">bis ${end} Uhr</td>
+        <td><span class="stepper"><button class="round" data-act="pstep" data-i="${i}" data-d="-0.5" title="Kühler">${icon("minus", 16)}</button>
+          <input type="number" min="5" max="30" step="0.5" value="${p.temp}" data-act="ptemp" data-i="${i}" aria-label="Temperatur">
+          <button class="round" data-act="pstep" data-i="${i}" data-d="0.5" title="Wärmer">${icon("plus", 16)}</button><span class="unit"> °C</span></span></td>
+        <td style="white-space:nowrap"><button class="iconbtn" data-act="psplit" data-i="${i}" title="Zeitraum teilen">${icon("split")}</button>
+          ${i === 0 ? "" : `<button class="iconbtn" data-act="pdel" data-i="${i}" title="Entfernen">${icon("trash")}</button>`}</td></tr>`; }).join("");
+    return `<div class="editor">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="h2">${DAY_LONG[day]}</span><span style="flex:1"></span>
+        <span class="sub">Zeiten einrasten auf</span><select data-act="snap">${[[1, "1 Minute"], [5, "5 Minuten"], [15, "Viertelstunde"], [30, "halbe Stunde"], [60, "volle Stunde"]].map(([v, l]) => `<option value="${v}" ${this.st.snap === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div style="padding-top:30px"><div class="dbar">${segHtml}${handles}</div></div>
+      <div class="ruler" style="margin-top:6px">${[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${h}</span>`).join("")}</div>
+      <p class="hint">Ziehe die Griffe, um Uhrzeiten zu verschieben. Ein Doppelklick in den Balken fügt eine neue Zeit hinzu.</p>
+      <table class="pts">${rows}</table>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px">
+        <button class="btn ghost" data-act="padd">${icon("plus", 15)} Weitere Zeit</button><span style="flex:1"></span>
+        <span class="sub">${DAY_LONG[day]} übernehmen für:</span>
+        <button class="pill" data-act="copy" data-to="weekdays">Mo–Fr</button><button class="pill" data-act="copy" data-to="weekend">Sa+So</button><button class="pill" data-act="copy" data-to="all">alle Tage</button>
+        <select data-act="copy1"><option value="">einzelnen Tag …</option>${DAYS.filter((x) => x !== day).map((x) => `<option value="${x}">${DAY_LONG[x]}</option>`).join("")}</select>
+      </div></div>`;
+  }
+
+  _nightCard() {
+    const n = this.draft.night_setback;
+    return `<div class="card" style="margin-top:16px">
+      <div style="display:flex;align-items:center;gap:10px">${icon("moon", 20)}<span class="h2" style="flex:1">Nachtruhe</span>
+        <label class="switch"><input type="checkbox" data-act="night" data-k="enabled" ${n.enabled ? "checked" : ""}><span></span></label></div>
+      <p class="hint">In dieser Zeit wird höchstens die eingestellte Temperatur geheizt, egal was in den Heizzeiten steht. Sie wird auch auf die Thermostate übertragen.</p>
+      ${n.enabled ? `<div class="rows"><span class="lbl">Von – bis</span><span><input type="time" step="300" value="${n.start}" data-act="night" data-k="start"> bis <input type="time" step="300" value="${n.end}" data-act="night" data-k="end"> Uhr</span>
+      <span class="lbl">Temperatur nachts</span><span><input type="number" step="0.5" min="5" max="25" value="${n.temp}" data-act="night" data-k="temp"> °C</span></div>` : ""}
+    </div>`;
+  }
+
+  /* ---- Raumklima */
+  _climate() {
+    return `<div id="climate-live">${this._climateLive()}</div>
+      ${this.isAdmin ? `<div class="card" style="margin-top:16px"><span class="h2">Wann soll gelüftet werden?</span>
+        <div class="rows" style="margin-top:12px"><span class="lbl">Lüften empfehlen ab<small>Typisch: 60 % – im Bad gern 65 %</small></span>
+        <span><input type="number" min="40" max="85" step="1" value="${this.draft.humidity_max ?? ""}" placeholder="${this.config.settings.humidity_max}" data-act="rset" data-k="humidity_max"> % Luftfeuchtigkeit
+        <span class="hint">leer = wie überall (${this.config.settings.humidity_max} %)</span></span></div></div>` : ""}`;
+  }
+  _climateLive() {
+    const s = this.rs(this.st.room); const h = this.status.house || {};
+    if (!s) return `<div class="card">Nach dem Einrichten erscheinen hier Luftfeuchtigkeit und Lüftungsempfehlungen.</div>`;
+    if (s.current_humidity == null) return `<div class="card"><span class="h2">Raumklima</span><p class="sub">In diesem Raum gibt es keinen Feuchtigkeitssensor. Unter „Einrichtung“ kannst du einen auswählen – viele Thermostate und Temperatursensoren messen die Luftfeuchtigkeit mit.</p></div>`;
+    const v = s.ventilation || {}; const m = s.mould || {};
+    const adv = v.recommended ? [v.level === "urgent" ? "warn" : "blue", "window", "Lüften empfohlen", v.reason]
+      : v.level === "useless" ? ["sage", "drop", "Lieber nicht lüften", v.reason] : ["sage", "check", "Alles im grünen Bereich", "Die Luftfeuchtigkeit ist angenehm."];
+    const mouldTxt = { low: ["sage", "Gering", "Die Wände sind warm genug, Schimmel hat kaum eine Chance."], elevated: ["warn", "Erhöht", "An kalten Ecken und hinter Möbeln kann es auf Dauer feucht werden. Regelmäßig lüften."], high: ["bad", "Hoch", "An kalten Wandstellen wird es so feucht, dass Schimmel wachsen kann. Lüften und nicht zu kühl werden lassen."] }[m.level] || ["sage", "–", ""];
+    const pos = Math.min(100, Math.max(0, s.current_humidity));
+    const openMin = s.window_raw_open_since ? (Date.now() - new Date(s.window_raw_open_since)) / 6e4 : null;
+    return `<div class="card stack">
+      <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:center">
+        <div><div class="sub">Luftfeuchtigkeit</div><div class="big">${Math.round(s.current_humidity)}<small style="font-size:20px"> %</small></div><div class="sub">${esc(s.humidity_word || "")}</div></div>
+        <div style="flex:1;min-width:220px"><div class="meter"><i style="left:calc(${pos}% - 2px)"></i></div>
+          <div style="display:flex;justify-content:space-between" class="hint"><span>trocken</span><span>angenehm</span><span>feucht</span></div></div></div>
+      <div class="advice ${adv[0]}">${icon(adv[1], 22)}<div><b>${esc(adv[2])}</b><div>${esc(adv[3])}</div>
+        ${openMin != null ? `<div class="hint" style="margin-top:4px">Fenster offen seit ${minutesText(openMin)}${v.minutes ? ` – empfohlen sind ${v.minutes} Minuten` : ""}.</div>` : ""}</div></div>
+      <div class="advice ${mouldTxt[0]}">${icon(m.level === "low" ? "leaf" : "alert", 22)}<div><b>Schimmelrisiko: ${mouldTxt[1]}</b><div>${esc(mouldTxt[2])}</div></div></div>
+      <div class="kv">
+        ${s.co2 != null ? `<div><div class="k">Luftqualität (CO₂)</div><div class="v ${s.co2 >= this.config.settings.co2_max ? "warnc" : ""}">${Math.round(s.co2)} ppm</div></div>` : ""}
+        <div><div class="k">Raumtemperatur</div><div class="v">${deg(s.current_temperature)}</div></div>
+        <div><div class="k">Wasser in der Luft drinnen</div><div class="v">${num(s.absolute_humidity)} g/m³</div></div>
+        ${h.outdoor_temp != null ? `<div><div class="k">Draußen</div><div class="v">${deg(h.outdoor_temp)}${h.outdoor_humidity != null ? ` · ${Math.round(h.outdoor_humidity)} %` : ""}</div></div>` : ""}
+        <div><div class="k">Taupunkt</div><div class="v">${deg(m.dew_point)}</div></div>
+        <div><div class="k">Kälteste Wandstelle (geschätzt)</div><div class="v">${deg(m.surface_temp)} · ${m.surface_rh ?? "–"} %</div></div>
+      </div>
+      ${h.outdoor_temp == null ? `<p class="hint">Tipp: Mit einer Außentemperatur (Wetter-Integration oder Außensensor in den Einstellungen) werden Lüftungsempfehlung und Schimmelrisiko genauer.</p>` : ""}
+    </div>`;
+  }
+
+  /* ---- Einrichtung */
+  _setup() {
+    const d = this.draft; const s = this.config.settings; const live = this.rs(this.st.room);
+    const assigned = new Set(d.thermostats.map((t) => t.entity_id));
+    const allClimates = this.candidates.flatMap((x) => x.climates.map((c) => ({ ...c, area: x.name, here: x.area_id === this.st.room })));
+    const options = allClimates.filter((c) => !assigned.has(c.entity_id)).sort((x, y) => y.here - x.here);
+    const pushBadge = (p) => {
+      if (!p) return `<span class="badge warnb">noch nicht übertragen</span>`;
+      const m = { confirmed: ["ok", "check", "Auf dem Thermostat gespeichert"], pending: ["warnb", "clock", "Wird übertragen …"], unconfirmed: ["warnb", "clock", "Noch keine Bestätigung"], failed: ["badb", "alert", "Übertragung fehlgeschlagen"], sent: ["ok", "check", "Gesendet"] }[p.status] || ["warnb", "clock", "Gesendet"];
+      return `<span class="badge ${m[0]}">${icon(m[1], 14)} ${m[2]}</span>`;
+    };
+    const therms = d.thermostats.map((t, i) => {
+      const st = this.hass.states[t.entity_id]; const lt = live && live.thermostats.find((x) => x.entity_id === t.entity_id);
+      const backup = this.config.backup_kinds.includes(t.kind); const p = lt && lt.device_push;
+      return `<div class="therm">
+        <div class="therm-head">${icon("flame", 18)}<span class="n">${esc(this.name(t.entity_id))}</span>
+          <span class="sub">${st ? (st.state === "unavailable" ? "nicht erreichbar" : `misst ${deg(st.attributes.current_temperature)}`) : "nicht gefunden"}</span>
+          <button class="iconbtn" data-act="tdel" data-i="${i}" title="Aus dem Raum entfernen">${icon("trash")}</button></div>
+        ${backup ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <label class="tg"><span class="switch"><input type="checkbox" data-act="tset" data-i="${i}" data-k="device_backup" ${t.device_backup ? "checked" : ""}><span></span></span> Heizzeiten auch auf dem Thermostat speichern</label>
+          ${t.device_backup ? pushBadge(p) : ""}</div>
+          ${t.device_backup ? `<p class="hint" style="margin:6px 0 0">Falls Home Assistant einmal ausfällt, heizt das Thermostat selbstständig nach Plan weiter.${t.kind === "aqara_e1" ? " Das Aqara-Thermostat kann nur einen vereinfachten Tagesplan für alle Tage speichern." : ""}</p>
+          ${p && p.message && p.status !== "confirmed" ? `<p class="warn" style="margin:6px 0 0">${esc(p.message)}</p>` : ""}
+          ${p && p.warnings && p.warnings.length ? `<p class="hint" style="margin:6px 0 0">${p.warnings.map(esc).join("<br>")}</p>` : ""}` : ""}` : ""}
+        ${backup && (live && live.temperature_entities && live.temperature_entities.length) ? `<div style="margin-top:10px"><label class="tg"><span class="switch"><input type="checkbox" data-act="tset" data-i="${i}" data-k="external_sensor" ${t.external_sensor ? "checked" : ""}><span></span></span> Raumtemperatur an das Thermostat senden</label>
+          <p class="hint" style="margin:4px 0 0">Das Thermostat regelt dann nach dem Raumsensor (${esc(live.temperature_entities.map((e) => this.name(e)).join(", "))}) statt nach der Temperatur direkt am Heizkörper.${lt && lt.external && lt.external.active ? ` Zuletzt gesendet: ${num(lt.external.value)} °C um ${hhmm(lt.external.at)} Uhr.` : ""}</p></div>` : ""}
+        ${t.kind === "sonoff_trvzb" || t.kind === "generic" ? `<div style="margin-top:10px"><label class="tg"><span class="switch"><input type="checkbox" data-act="tset" data-i="${i}" data-k="auto_calibrate" ${t.auto_calibrate ? "checked" : ""} ${t.external_sensor ? "disabled" : ""}><span></span></span> Temperatur-Korrektur automatisch an den Raumsensor anpassen</label>
+          <p class="hint" style="margin:4px 0 0">${t.external_sensor ? "Nicht nötig, solange die Raumtemperatur ans Thermostat gesendet wird." : "Alle 30 Minuten, wenn das Thermostat nicht heizt."}</p></div>` : ""}
+        ${lt && lt.mismatch ? `<p class="warn" style="margin:8px 0 0">${icon("alert", 15)} ${esc(lt.mismatch)}</p>` : ""}
+        ${lt && lt.heating_inferred ? `<p class="hint" style="margin:6px 0 0">Dieses Thermostat meldet nicht, ob es heizt. SmartHeat schätzt es aus Soll- und Ist-Temperatur des Thermostats${lt.heating ? " – gerade heizt es vermutlich." : "."}</p>` : ""}
+        ${t.kind === "tado" ? `<p class="hint" style="margin:8px 0 0">Tado-Thermostate bekommen nur bei echten Änderungen einen Befehl, damit das tägliche Tado-Limit reicht. Das Ersatzprogramm stellst du in der Tado-App ein.</p>` : ""}
+        <details><summary>Erweitert</summary><div class="rows">
+          <span class="lbl">Gerätetyp</span><select data-act="tset" data-i="${i}" data-k="kind">${this.config.kinds.map((k) => `<option value="${k}" ${t.kind === k ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select>
+          <span class="lbl">Temperatur-Ausgleich<small>Wird auf die Wunschtemperatur dieses Thermostats aufgeschlagen</small></span><span><input type="number" step="0.5" min="-5" max="5" value="${t.offset || 0}" data-act="tset" data-i="${i}" data-k="offset"> °C</span>
+          ${backup || t.z2m_name ? `<span class="lbl">Name in Zigbee2MQTT<small>Nur nötig, wenn er automatisch nicht erkannt wurde</small></span><input type="text" value="${esc(t.z2m_name || "")}" data-act="tset" data-i="${i}" data-k="z2m_name">` : ""}
+          ${backup && t.device_backup && this.config.rooms[this.st.room] ? `<span class="lbl">Thermostat-Zeitplan</span><span><button class="btn ghost" data-act="push" data-eid="${esc(t.entity_id)}" ${this.dirty ? "disabled" : ""}>Jetzt erneut übertragen</button> <button class="btn ghost" data-act="preview" data-eid="${esc(t.entity_id)}">Gesendete Daten zeigen</button></span>
+          <span></span><div data-preview="${esc(t.entity_id)}"></div>` : ""}
+        </div></details></div>`;
+    }).join("");
+    const pick = (key, bucket, title, hint) => {
+      const auto = d[key] == null;
+      const sk = { window_sensors: "window_entities", temperature_sensors: "temperature_entities", humidity_sensors: "humidity_entities", co2_sensors: "co2_entities" }[key];
+      const eff = auto ? (live ? live[sk] : (this.area(this.st.room)[bucket] || []).map((e) => e.entity_id)) : (d[key] || []);
+      const all = this.candidates.flatMap((x) => (x[bucket] || []).map((e) => ({ ...e, here: x.area_id === this.st.room, area: x.name })))
+        .filter((e) => e.here || (d[key] || []).includes(e.entity_id));
+      return `<div class="card"><span class="h2">${title}</span><p class="hint">${hint}</p>
+        <div style="display:flex;gap:18px;flex-wrap:wrap"><label class="tg"><input type="radio" name="${key}" data-act="sauto" data-k="${key}" value="auto" ${auto ? "checked" : ""}> Automatisch aus dem Raum</label>
+        <label class="tg"><input type="radio" name="${key}" data-act="sauto" data-k="${key}" value="manual" ${auto ? "" : "checked"}> Selbst auswählen</label></div>
+        ${auto ? `<p class="sub">${eff && eff.length ? eff.map((e) => esc(this.name(e))).join(", ") : "In diesem Raum wurde nichts Passendes gefunden."}</p>`
+          : `<div class="checks">${all.sort((x, y) => y.here - x.here).map((e) => `<label class="tg"><input type="checkbox" data-act="spick" data-k="${key}" value="${esc(e.entity_id)}" ${d[key].includes(e.entity_id) ? "checked" : ""}> ${esc(e.name)}${e.here ? "" : ` <span class="sub">(${esc(e.area)})</span>`}</label>`).join("") || `<span class="sub">In diesem Raum gibt es keine passenden Sensoren. Ordne sie in Home Assistant dem Raum „${esc(this.area(this.st.room).name)}“ zu.</span>`}</div>`}</div>`;
+    };
+    return `<div class="stack">
+      ${this.config.rooms[this.st.room] ? this._sensorCheck(this.st.room) : ""}
+      <div class="card"><span class="h2">Thermostate</span>
+        ${therms || `<p class="sub">Noch kein Thermostat in diesem Raum.</p>`}
+        ${this.isAdmin ? `<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><select id="addtherm"><option value="">Thermostat hinzufügen …</option>
+          ${options.map((c) => `<option value="${esc(c.entity_id)}">${esc(c.name)} (${esc(c.area)})</option>`).join("")}</select><button class="btn ghost" data-act="tadd">Hinzufügen</button></div>` : ""}</div>
+      ${pick("window_sensors", "windows", "Fenster & Türen", "Ist eines davon offen, macht die Heizung in diesem Raum Pause.")}
+      <div class="card"><span class="h2">Wenn ein Fenster offen ist</span>
+        <div class="rows" style="margin-top:12px">
+          <span class="lbl">Heizung pausieren nach<small>Kurzes Öffnen stört so nicht</small></span><span><input type="number" min="0" max="60" step="0.5" value="${d.window_open_delay ?? ""}" placeholder="${s.window_open_delay}" data-act="rset" data-k="window_open_delay"> Minuten</span>
+          <span class="lbl">Wieder heizen nach dem Schließen</span><span><input type="number" min="0" max="60" step="0.5" value="${d.window_close_delay ?? ""}" placeholder="${s.window_close_delay}" data-act="rset" data-k="window_close_delay"> Minuten</span>
+          <span class="lbl">Offenes Fenster am Temperatursturz erkennen<small>Für Fenster ohne Sensor: Fällt die Raumtemperatur in ${s.drop_detect_minutes} Minuten um ${num(s.drop_detect_delta)} °C, macht die Heizung ${s.drop_pause_minutes} Minuten Pause.</small></span>
+          <label class="switch"><input type="checkbox" data-act="rbool" data-k="window_drop_detect" ${d.window_drop_detect ? "checked" : ""}><span></span></label>
+          <span class="lbl">Währenddessen</span><select data-act="rset" data-k="window_action"><option value="off" ${d.window_action === "off" ? "selected" : ""}>Thermostat ausschalten</option><option value="frost" ${d.window_action === "frost" ? "selected" : ""}>Nur Frostschutz (${num(s.frost_temp)} °C)</option></select>
+        </div></div>
+      ${this.config.settings.presence_enabled ? `<div class="card"><label class="tg" style="justify-content:space-between;width:100%"><span><span class="h2">Absenken, wenn niemand zu Hause ist</span><br><span class="hint">Abwesenheitstemperatur: ${deg(this.config.settings.away_temp)} (in den Einstellungen)</span></span>
+        <span class="switch"><input type="checkbox" data-act="rbool" data-k="use_presence" ${d.use_presence !== false ? "checked" : ""}><span></span></span></label></div>` : ""}
+      ${pick("temperature_sensors", "temperature", "Raumtemperatur messen mit", "Ein Sensor im Raum misst meist genauer als das Thermostat direkt am Heizkörper.")}
+      ${pick("humidity_sensors", "humidity", "Luftfeuchtigkeit messen mit", "Für Lüftungsempfehlung und Schimmelwarnung.")}
+      ${pick("co2_sensors", "co2", "Luftqualität (CO₂) messen mit", `Ab ${this.config.settings.co2_max} ppm empfiehlt SmartHeat zu lüften.`)}
+      ${this._acCard()}
+      <div class="card"><label class="tg" style="justify-content:space-between;width:100%"><span><span class="h2">Sonnenseite</span><br><span class="hint">Liegt der Raum nach Süden? An sonnigen Tagen heizt er zwischen 10 und 16 Uhr ${num(this.config.settings.sun_reduce)} °C weniger – die Sonne hilft mit.${this.config.settings.sun_enabled ? "" : " (Unter Einstellungen → Außentemperatur einschalten.)"}</span></span>
+        <span class="switch"><input type="checkbox" data-act="rbool" data-k="sunny" ${d.sunny ? "checked" : ""}><span></span></span></label></div>
+      ${this.isAdmin && this.config.rooms[this.st.room] ? `<div class="card"><span class="h2">Raum entfernen</span><p class="hint">SmartHeat regelt diesen Raum dann nicht mehr. Die Thermostate bleiben wie sie sind.</p><button class="btn danger" data-act="delroom">Raum aus SmartHeat entfernen</button></div>` : ""}
+    </div>`;
+  }
+
+  _acCard() {
+    const d = this.draft; const used = new Set(d.thermostats.map((t) => t.entity_id));
+    const acs = this.candidates.flatMap((x) => x.climates.map((c) => ({ ...c, here: x.area_id === this.st.room, area: x.name })))
+      .filter((c) => !used.has(c.entity_id) && (c.here || c.entity_id === d.ac_entity));
+    const s = this.config.settings;
+    return `<div class="card"><span class="h2">Klimaanlage mit Sonnenstrom</span>
+      <p class="hint">Bei PV-Überschuss heizt die Klimaanlage (Wärmepumpe) den Raum bis ${num(s.pv_ac_boost)} °C über die Heizzeit. Die Heizkörper-Thermostate gehen solange ${num(s.pv_trv_reduce)} °C runter – das spart Öl.${s.pv_enabled ? "" : " (Unter Einstellungen → Energie & PV einschalten.)"}</p>
+      <div class="rows"><span class="lbl">Klimaanlage</span><select data-act="rset" data-k="ac_entity"><option value="">keine</option>${acs.map((c) => `<option value="${esc(c.entity_id)}" ${d.ac_entity === c.entity_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+      ${d.ac_entity ? `<span class="lbl">Mit Sonnenstrom heizen</span><label class="switch"><input type="checkbox" data-act="rbool" data-k="ac_pv" ${d.ac_pv !== false ? "checked" : ""}><span></span></label>
+      <span class="lbl">Leistungsaufnahme beim Heizen<small>Ungefähr – für die Überschuss-Rechnung</small></span><span><input type="number" min="200" max="5000" step="50" value="${d.ac_power ?? ""}" placeholder="${s.ac_power_default}" data-act="rset" data-k="ac_power"> W</span>` : ""}</div></div>`;
+  }
+
+  /* ---- Sensor-Check */
+  async _loadHealth() {
+    try { this.healthData = await this.ws("smartheat/health"); } catch (e) { this.healthData = {}; }
+    if ((this.st.view === "room" && this.st.tab === "setup") || this.st.view === "settings") this.render();
+  }
+  _sensorCheck(area, withTitle = true) {
+    const list = this.healthData && this.healthData[area];
+    if (!list) return withTitle ? `<div class="card"><span class="h2">Sensor-Check</span><p class="sub">Wird geprüft …</p></div>` : "";
+    const ago = (iso) => { if (!iso) return "–"; const m = (Date.now() - new Date(iso)) / 6e4; return m < 2 ? "gerade eben" : m < 60 ? `vor ${Math.round(m)} min` : m < 2880 ? `vor ${Math.round(m / 60)} h` : `vor ${Math.round(m / 1440)} Tagen`; };
+    const bad = list.filter((x) => x.issue).length;
+    const rows = list.map((x) => `<tr>
+      <td>${x.issue ? `<span class="warnc">${icon("alert", 16)}</span>` : `<span class="ok">${icon("check", 16)}</span>`}</td>
+      <td>${esc(x.name)}<div class="sub">${esc(x.role_label)}${x.issue ? ` – ${esc(x.issue.text)}${x.excluded ? " · wird ignoriert" : ""}` : ""}</div></td>
+      <td class="r sub">${x.state != null && x.role !== "thermostat" ? esc(x.role === "window" ? (x.state === "on" ? "offen" : x.state === "off" ? "zu" : x.state) : `${x.state}${x.unit ? " " + x.unit : ""}`) : ""}</td>
+      <td class="r sub" title="Letztes Lebenszeichen des Geräts">${ago(x.last_seen)}</td></tr>`).join("");
+    return `<div class="card">${withTitle ? `<span class="h2">Sensor-Check</span> <span class="badge ${bad ? "warnb" : "ok"}">${bad ? `${bad} Problem${bad > 1 ? "e" : ""}` : "alles in Ordnung"}</span>
+      <p class="hint">SmartHeat prüft laufend, ob alle Sensoren erreichbar sind, sich regelmäßig melden und plausible Werte liefern. Fällt ein Temperatur- oder Feuchtesensor aus, nutzt SmartHeat solange die Werte des Thermostats.</p>` : ""}
+      ${list.length ? `<table class="data"><tr><th></th><th>Gerät</th><th class="r">Wert</th><th class="r">Lebenszeichen</th></tr>${rows}</table>` : `<p class="sub">Keine Sensoren.</p>`}</div>`;
+  }
+
+  /* ---- Thermostat-Optionen */
+  async _loadDevice() {
+    try { this.devEnts = await this.ws("smartheat/device_entities", { area_id: this.st.room }); } catch (e) { this.devEnts = {}; }
+    if (this.st.view === "room" && this.st.tab === "device") this.render();
+  }
+  _device() {
+    if (!this.draft.thermostats.length) return `<div class="card sub">Diesem Raum ist noch kein Thermostat zugeordnet.</div>`;
+    return `<div class="stack">${this.draft.thermostats.map((t) => {
+      const list = this.devEnts[t.entity_id];
+      if (!list) return `<div class="card sub">Lade Optionen von ${esc(this.name(t.entity_id))} …</div>`;
+      const set = list.filter((e) => e.group === "setting"); const val = list.filter((e) => e.group === "value"); const diag = list.filter((e) => e.group === "diag");
+      const ro = (e) => `<span class="lbl">${esc(e.label)}</span><span>${esc(e.state_label)}${e.unit ? " " + esc(e.unit) : ""}</span>`;
+      return `<div class="card"><span class="h2">${esc(this.name(t.entity_id))}</span> <span class="sub">${KIND_LABEL[t.kind] || ""}</span>
+        ${set.length ? `<div class="dev" style="margin-top:14px">${set.map((e) => this._control(e)).join("")}</div>` : `<p class="sub">Dieses Thermostat bietet keine weiteren Einstellungen an.</p>`}
+        ${val.length ? `<div class="dev" style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)">${val.map(ro).join("")}</div>` : ""}
+        ${diag.length ? `<details><summary>Technische Details</summary><div class="dev">${diag.map(ro).join("")}</div></details>` : ""}
+      </div>`;
+    }).join("")}<p class="hint">Änderungen hier werden sofort an das Thermostat geschickt.</p></div>`;
+  }
+  _control(e) {
+    const dis = e.state === "unavailable" || !this.isAdmin ? "disabled" : "";
+    const lbl = `<span class="lbl">${esc(e.label)}${e.help ? `<small>${esc(e.help)}</small>` : ""}</span>`;
+    const a = `data-act="ent" data-eid="${esc(e.entity_id)}" data-domain="${e.domain}"`;
+    if (e.domain === "switch") return `${lbl}<label class="switch"><input type="checkbox" ${a} ${e.state === "on" ? "checked" : ""} ${dis}><span></span></label>`;
+    if (e.domain === "select") return `${lbl}<select ${a} ${dis}>${e.options.map((o) => `<option value="${esc(o.value)}" ${o.value === e.state ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+    if (e.domain === "number") return `${lbl}<span><input type="number" ${a} value="${esc(e.state)}" min="${e.min ?? ""}" max="${e.max ?? ""}" step="${e.step ?? "any"}" ${dis}> ${esc(e.unit || "")}</span>`;
+    if (e.domain === "text") return `${lbl}<input type="text" ${a} value="${esc(e.state)}" ${dis}>`;
+    if (e.domain === "button") return `${lbl}<button class="btn ghost" ${a} ${dis}>Ausführen</button>`;
+    return `${lbl}<span>${esc(e.state_label)}</span>`;
+  }
+
+  /* -------------------------------------------------------------- statistics */
+  _rangeSel() {
+    return `<div class="range">${[["24h", "24 Stunden"], ["7d", "7 Tage"], ["30d", "30 Tage"]].map(([k, l]) => `<button class="pill" style="${this.st.range === k ? "background:var(--accent);color:var(--accent-ink);border-color:var(--accent)" : ""}" data-act="range" data-r="${k}">${l}</button>`).join("")}</div>`;
+  }
+  async _loadStats() {
+    const rooms = Object.keys(this.config.rooms);
+    const ids = []; const one = this.st.view === "room" ? [this.st.room] : rooms;
+    for (const a of one) ids.push(`sensor.smartheat_${a}_temperature`, `sensor.smartheat_${a}_target`, `sensor.smartheat_${a}_humidity`);
+    ids.push("sensor.smartheat_house_outdoor_temperature");
+    const daily = rooms.flatMap((a) => [`sensor.smartheat_${a}_heating_minutes`, `sensor.smartheat_${a}_window_minutes`]);
+    const hours = { "24h": 24, "7d": 168, "30d": 720 }[this.st.range];
+    const end = new Date(); const start = new Date(end - hours * 36e5);
+    const dstart = new Date(); dstart.setHours(0, 0, 0, 0); dstart.setDate(dstart.getDate() - ({ "24h": 7, "7d": 7, "30d": 30 }[this.st.range] - 1));
+    this.stats = { loading: true };
+    try {
+      const [line, day] = await Promise.all([
+        this.ws("recorder/statistics_during_period", { start_time: start.toISOString(), end_time: end.toISOString(), statistic_ids: ids, period: hours <= 24 ? "5minute" : "hour", types: ["mean"] }),
+        this.ws("recorder/statistics_during_period", { start_time: dstart.toISOString(), end_time: end.toISOString(), statistic_ids: daily, period: "day", types: ["change"] }),
+      ]);
+      this.stats = { line, day, start: start.getTime(), end: end.getTime(), dstart: dstart.getTime() };
+    } catch (e) { this.stats = { error: e.message || String(e) }; }
+    if (this.st.view === "stats" || (this.st.view === "room" && this.st.tab === "stats")) this.render();
+  }
+  _pts(stat, key = "mean") { return (stat || []).filter((p) => p[key] != null).map((p) => [typeof p.start === "number" ? p.start : Date.parse(p.start), p[key]]); }
+  _dayBars(id, valueFn) {
+    const out = []; const st = this.stats; const n = Math.ceil((st.end - st.dstart) / 864e5);
+    for (let i = 0; i < n && i < 31; i++) {
+      const t = new Date(st.dstart); t.setDate(t.getDate() + i);
+      out.push({ t: t.getTime(), label: t.toLocaleDateString("de-DE", n > 10 ? { day: "numeric", month: "numeric" } : { weekday: "short" }) });
+    }
+    return out.map((b) => ({ ...b, value: valueFn(b.t) }));
+  }
+  _changeAt(statId, t) {
+    const rows = (this.stats.day || {})[statId] || [];
+    const r = rows.find((p) => { const s = typeof p.start === "number" ? p.start : Date.parse(p.start); return Math.abs(s - t) < 4 * 36e5; });
+    return r && r.change ? Math.max(0, r.change) : 0;
+  }
+  _statsState() {
+    if (!this.stats || this.stats.loading) return `<div class="empty">Statistik wird geladen …</div>`;
+    if (this.stats.error) return `<div class="empty">Die Statistik konnte nicht geladen werden (${esc(this.stats.error)}).</div>`;
+    return null;
+  }
+  _roomStats() {
+    const wait = this._statsState(); const a = this.st.room;
+    if (wait) return `<div class="card">${this._rangeSel()}${wait}</div>`;
+    const L = this.stats.line; const opts = { x0: this.stats.start, x1: this.stats.end, unit: "°" };
+    this.charts = {};
+    const temp = [
+      { name: "Draußen", color: "var(--s1)", points: this._pts(L["sensor.smartheat_house_outdoor_temperature"]) },
+      { name: "Im Raum", color: "var(--s2)", points: this._pts(L[`sensor.smartheat_${a}_temperature`]) },
+      { name: "Gewünscht", color: "var(--ref)", dash: true, step: true, points: this._pts(L[`sensor.smartheat_${a}_target`]) },
+    ].filter((s) => s.points.length);
+    this.charts.t = { series: temp, unit: " °C" };
+    const hum = [{ name: "Luftfeuchtigkeit", color: "var(--s1)", points: this._pts(L[`sensor.smartheat_${a}_humidity`]) }].filter((s) => s.points.length);
+    this.charts.h = { series: hum, unit: " %" };
+    const heat = this._dayBars(a, (t) => this._changeAt(`sensor.smartheat_${a}_heating_minutes`, t) / 60);
+    const win = this._dayBars(a, (t) => this._changeAt(`sensor.smartheat_${a}_window_minutes`, t));
+    this.charts.b1 = { bars: heat, fmt: (v) => minutesText(v * 60) }; this.charts.b2 = { bars: win, fmt: (v) => minutesText(v) };
+    const sumH = heat.reduce((x, b) => x + b.value, 0);
+    return `<div class="stack">
+      <div class="card">${this._rangeSel()}<span class="h2">Temperatur</span>${lineChart("t", temp, opts)}</div>
+      ${hum.length ? `<div class="card"><span class="h2">Luftfeuchtigkeit</span>${lineChart("h", hum, { ...opts, unit: " %", refY: this.rs(a) ? this.rs(a).humidity_max : null, refLabel: "Lüften empfohlen ab" })}</div>` : ""}
+      <div class="card"><span class="h2">Heizdauer pro Tag</span><p class="sub">Zusammen ${minutesText(sumH * 60)} in ${heat.length} Tagen</p>${barChart("b1", heat, { unit: " h", emptyText: "Noch keine Heizzeiten aufgezeichnet." })}</div>
+      <div class="card"><span class="h2">Fenster offen pro Tag</span>${barChart("b2", win, { unit: " min", color: "var(--s1)", emptyText: "Kein Fenster war offen – oder es gibt noch keine Daten." })}</div>
+      ${this._heatRateCard()}
+    </div>`;
+  }
+  _heatRateCard() {
+    const s = this.rs(this.st.room); if (!s) return "";
+    return `<div class="card"><span class="h2">Wie schnell wird es warm?</span>
+      <p>${s.heat_rate_learned ? `Dieser Raum wird etwa <b>${num(s.heat_rate)} °C pro Stunde</b> wärmer.` : `SmartHeat lernt noch, wie schnell dieser Raum warm wird. Bis dahin rechnet es mit ${num(s.heat_rate)} °C pro Stunde.`}</p>
+      <p class="hint">Damit startet die Heizung vor jeder wärmeren Heizzeit so früh, dass die Temperatur pünktlich erreicht ist${this.config.settings.preheat_enabled ? "" : " (Vorheizen ist in den Einstellungen ausgeschaltet)"}.</p></div>`;
+  }
+  _houseStats() {
+    const rooms = Object.keys(this.config.rooms);
+    const wait = this._statsState();
+    if (!rooms.length) return `<div class="card sub">Richte zuerst einen Raum ein.</div>`;
+    if (wait) return `<div class="card">${this._rangeSel()}${wait}</div>`;
+    this.charts = {};
+    const per = rooms.map((a) => ({ a, name: this.area(a).name, mins: this._dayBars(a, (t) => this._changeAt(`sensor.smartheat_${a}_heating_minutes`, t)) }));
+    const days = per[0].mins.map((b, i) => ({ label: b.label, value: per.reduce((x, r) => x + r.mins[i].value, 0) / 60 }));
+    this.charts.hd = { bars: days, fmt: (v) => minutesText(v * 60) };
+    const rank = per.map((r) => ({ label: r.name, value: r.mins.reduce((x, b) => x + b.value, 0) / 60 })).sort((x, y) => y.value - x.value);
+    this.charts.hr = { bars: rank, fmt: (v) => minutesText(v * 60) };
+    const L = this.stats.line;
+    const out = [{ name: "Draußen", color: "var(--s1)", points: this._pts(L["sensor.smartheat_house_outdoor_temperature"]) }].filter((s) => s.points.length);
+    this.charts.o = { series: out, unit: " °C" };
+    const win = per.map((r) => ({ v: this._dayBars(r.a, (t) => this._changeAt(`sensor.smartheat_${r.a}_window_minutes`, t)).reduce((x, b) => x + b.value, 0) }));
+    const avg = rooms.map((a) => { const p = this._pts(L[`sensor.smartheat_${a}_temperature`]); return { name: this.area(a).name, v: p.length ? p.reduce((x, q) => x + q[1], 0) / p.length : null }; });
+    return `<div class="stack">
+      <div class="card">${this._rangeSel()}<span class="h2">Heizdauer im ganzen Haus</span><p class="sub">Summe aller Räume pro Tag</p>${barChart("hd", days, { unit: " h", emptyText: "Noch keine Heizzeiten aufgezeichnet." })}</div>
+      <div class="card"><span class="h2">Welcher Raum heizt am meisten?</span><p class="sub">Heizdauer im gewählten Zeitraum</p>${barChart("hr", rank, { unit: " h", emptyText: "Noch keine Heizzeiten aufgezeichnet." })}</div>
+      ${out.length ? `<div class="card"><span class="h2">Außentemperatur</span>${lineChart("o", out, { x0: this.stats.start, x1: this.stats.end, unit: "°" })}</div>` : ""}
+      <div class="card"><span class="h2">Alle Räume im Überblick</span>
+        <table class="data"><tr><th>Raum</th><th class="r">Ø Temperatur</th><th class="r">Heizdauer</th><th class="r">Fenster offen</th></tr>
+        ${rooms.map((a, i) => `<tr><td>${esc(this.area(a).name)}</td><td class="r">${deg(avg[i].v)}</td><td class="r">${minutesText(per[i].mins.reduce((x, b) => x + b.value, 0))}</td><td class="r">${minutesText(win[i].v)}</td></tr>`).join("")}</table></div>
+    </div>`;
+  }
+  _bindCharts(root) {
+    root.querySelectorAll("[data-chart]").forEach((el) => {
+      const c = this.charts[el.dataset.chart]; if (!c) return;
+      const tip = el.querySelector(".tip"); const svg = el.querySelector("svg");
+      if (c.bars) {
+        el.querySelectorAll("path[data-i]").forEach((p) => {
+          p.addEventListener("mousemove", (ev) => { const b = c.bars[+p.dataset.i]; tip.innerHTML = `<b>${esc(b.label)}</b><br>${c.fmt(b.value)}`; this._tipAt(el, tip, ev); });
+          p.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+        });
+      } else if (c.series) {
+        const xh = svg.querySelector(".xh");
+        const all = c.series.flatMap((s) => s.points.map((p) => p[0])); if (!all.length) return;
+        const x0 = this.stats.start, x1 = this.stats.end;
+        el.addEventListener("mousemove", (ev) => {
+          const r = svg.getBoundingClientRect(); const f = (ev.clientX - r.left) / r.width; const vbx = f * 720;
+          if (vbx < 40) { tip.style.display = "none"; xh.style.display = "none"; return; }
+          const t = x0 + ((vbx - 40) / (720 - 52)) * (x1 - x0);
+          const rows = c.series.map((s) => { let best = null; for (const p of s.points) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p; return [s, best]; }).filter(([, b]) => b);
+          if (!rows.length) return;
+          const at = rows[0][1][0];
+          xh.setAttribute("x1", vbx); xh.setAttribute("x2", vbx); xh.style.display = "";
+          tip.innerHTML = `<b>${new Date(at).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" })}</b>` + rows.map(([s, b]) => `<br><span style="color:${s.color}">●</span> ${esc(s.name)}: ${num(b[1])}${c.unit}`).join("");
+          this._tipAt(el, tip, ev);
+        });
+        el.addEventListener("mouseleave", () => { tip.style.display = "none"; xh.style.display = "none"; });
+      }
+    });
+  }
+  _tipAt(el, tip, ev) {
+    const r = el.getBoundingClientRect(); tip.style.display = "block";
+    let x = ev.clientX - r.left + 12; if (x + tip.offsetWidth > r.width) x = ev.clientX - r.left - tip.offsetWidth - 12;
+    tip.style.left = `${Math.max(0, x)}px`; tip.style.top = `${Math.max(0, ev.clientY - r.top - tip.offsetHeight - 8)}px`;
+  }
+
+  /* -------------------------------------------------------------- settings */
+  _settings() {
+    const s = this.config.settings;
+    const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
+    const sw = (k, label, help) => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] ? "checked" : ""}><span></span></label>`;
+    const sensors = (dc) => Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.") && this.hass.states[e].attributes.device_class === dc).sort();
+    const h = this.status.house || {};
+    return `<div class="stack">
+      ${this._roomsSettings()}
+      <div class="card"><span class="h2">Allgemein</span><div class="rows" style="margin-top:12px">
+        ${n("frost_temp", "Frostschutz", "Diese Temperatur wird nie unterschritten, auch wenn ein Raum aus ist", "°C", 'step="0.5" min="5" max="12"')}
+        ${n("boost_temp", "Boost-Temperatur", "Für den Boost-Knopf: schnell warm, danach zurück zum Plan", "°C", 'step="0.5" min="18" max="30"')}
+        ${n("boost_minutes", "Boost-Dauer", "", "Minuten", 'step="5" min="5" max="240"')}
+        <span class="lbl">Wenn jemand am Thermostat dreht<small>oder die Temperatur in der Tado-App ändert</small></span>
+        <select data-act="gset" data-k="manual_override">
+          <option value="next_switch" ${s.manual_override === "next_switch" ? "selected" : ""}>gilt bis zur nächsten Heizzeit</option>
+          <option value="duration" ${s.manual_override === "duration" ? "selected" : ""}>gilt für eine feste Dauer</option>
+          <option value="ignore" ${s.manual_override === "ignore" ? "selected" : ""}>ignorieren – der Plan gilt immer</option></select>
+        ${s.manual_override === "duration" ? n("manual_override_minutes", "Dauer", "", "Minuten", 'min="15" step="15"') : ""}
+        ${n("window_open_delay", "Fenster offen: Pause nach", "Gilt für alle Räume, die nichts anderes eingestellt haben", "Minuten", 'step="0.5" min="0"')}
+        ${n("window_close_delay", "Fenster zu: wieder heizen nach", "", "Minuten", 'step="0.5" min="0"')}
+      </div></div>
+
+      <div class="card"><span class="h2">Außentemperatur</span>
+        <p class="sub">${h.outdoor_temp != null ? `Aktuell ${deg(h.outdoor_temp)} (Quelle: ${esc(this.name(h.outdoor_source))})` : "Noch keine Außentemperatur gefunden."}</p>
+        <div class="rows">
+          <span class="lbl">Wetterdienst</span><select data-act="gset" data-k="weather_entity"><option value="">automatisch</option>${(this.config.weather_entities || []).map((w) => `<option value="${esc(w)}" ${s.weather_entity === w ? "selected" : ""}>${esc(this.name(w))}</option>`).join("")}</select>
+          <span class="lbl">Eigener Außenfühler<small>Wird statt des Wetterdienstes verwendet</small></span><select data-act="gset" data-k="outdoor_temp_entity"><option value="">keiner</option>${sensors("temperature").filter((e) => !e.startsWith("sensor.smartheat_")).map((e) => `<option value="${esc(e)}" ${s.outdoor_temp_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
+          <span class="lbl">Außen-Luftfeuchtigkeit</span><select data-act="gset" data-k="outdoor_humidity_entity"><option value="">vom Wetterdienst</option>${sensors("humidity").filter((e) => !e.startsWith("sensor.smartheat_")).map((e) => `<option value="${esc(e)}" ${s.outdoor_humidity_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
+          ${sw("preheat_enabled", "Rechtzeitig vorheizen", "SmartHeat lernt, wie schnell jeder Raum warm wird, und startet früher – damit es zur geplanten Zeit schon warm ist")}
+          ${s.preheat_enabled ? n("preheat_max_minutes", "Höchstens so früh starten", "", "Minuten vorher", 'min="15" max="360" step="15"') : ""}
+          ${sw("summer_enabled", "Sommerpause", "Heizung bleibt aus, solange es draußen im Schnitt warm genug ist")}
+          ${s.summer_enabled ? n("summer_temp", "Sommerpause ab", "Durchschnitt der letzten Stunden", "°C draußen", 'step="0.5" min="10" max="25"') : ""}
+          ${sw("sun_enabled", "Sonnenseiten berücksichtigen", "Mit der Wettervorhersage: an sonnigen Tagen heizen Räume mit „Sonnenseite“ tagsüber etwas weniger")}
+          ${s.sun_enabled ? n("sun_reduce", "Dann weniger um", "", "°C", 'step="0.5" min="0.5" max="3"') : ""}
+          ${sw("cold_boost_enabled", "Ausgleich bei Kälte", "Bei Frost wirken Wände kühler – dann etwas wärmer heizen")}
+          ${s.cold_boost_enabled ? `${n("cold_boost_below", "Wenn es draußen kälter ist als", "", "°C", 'step="1" min="-25" max="10"')}${n("cold_boost_delta", "dann wärmer um", "", "°C", 'step="0.5" min="0.5" max="3"')}` : ""}
+        </div></div>
+
+      ${this._profileSettings()}
+      ${this._energySettings()}
+      ${this._suggestionSettings()}
+      ${this._seasonSettings()}
+      ${this._presenceSettings()}
+      ${this._vacationSettings()}
+      ${this._notifySettings()}
+      <div class="card"><span class="h2">Raumklima</span><div class="rows" style="margin-top:12px">
+        ${n("humidity_max", "Lüften empfehlen ab", "Kann je Raum unter „Raumklima“ angepasst werden", "% Luftfeuchtigkeit", 'min="40" max="85"')}
+        <span class="lbl">Wie gut ist das Haus gedämmt?<small>Für die Schimmelwarnung: bei schlechter Dämmung werden Außenwände kälter</small></span>
+        <select data-act="gset" data-k="insulation">
+          <option value="old" ${s.insulation === "old" ? "selected" : ""}>wenig (Altbau, einfache Fenster)</option>
+          <option value="standard" ${s.insulation === "standard" ? "selected" : ""}>normal</option>
+          <option value="insulated" ${s.insulation === "insulated" ? "selected" : ""}>gut (Neubau, gedämmt)</option></select>
+      </div></div>
+
+      ${this._healthSettings()}
+      ${this._assistBackupSettings()}
+      <div class="card"><details><summary>Für Fortgeschrittene</summary><div class="rows">
+        <span class="lbl">Zigbee2MQTT Basis-Topic<small>Standard: zigbee2mqtt</small></span><input type="text" data-act="gset" data-k="z2m_base_topic" value="${esc(s.z2m_base_topic)}">
+        ${n("cloud_min_interval", "Mindestabstand für Tado-Befehle", "Schont das tägliche Tado-Limit", "Sekunden", 'min="0" step="30"')}
+        ${n("resync_minutes", "Erneut senden, falls nicht übernommen", "", "Minuten", 'min="5"')}
+        ${n("drop_detect_delta", "Temperatursturz: mindestens", "Für die Fenstererkennung ohne Sensor", "°C", 'step="0.1" min="0.3" max="5"')}
+        ${n("drop_detect_minutes", "… innerhalb von", "", "Minuten", 'min="1" max="30"')}
+        ${n("drop_pause_minutes", "Pause danach", "", "Minuten", 'min="5" max="60" step="5"')}
+      </div></details></div>
+      <p class="hint">Änderungen werden sofort gespeichert. SmartHeat ${esc(this.config.version || "")}</p>
+    </div>`;
+  }
+
+  _seasonSettings() {
+    const s = this.config.settings; const h = this.status.house || {};
+    const helpers = Object.keys(this.hass.states).filter((e) => /^(input_boolean|switch|binary_sensor)\./.test(e)).sort((a, b) => this.name(a).localeCompare(this.name(b), "de"));
+    const freeEnts = Object.keys(this.hass.states).filter((e) => e.startsWith("calendar.") || (e.startsWith("binary_sensor.") && (/workday|arbeitstag/i.test(e) || this.hass.states[e].attributes.workdays))).sort();
+    const st = s.season_entity ? this.hass.states[s.season_entity] : null;
+    const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
+    const dt = (iso) => (iso ? new Date(iso).toLocaleString("de-DE", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "–");
+    const dayNames = { mon: "Montag", tue: "Dienstag", wed: "Mittwoch", thu: "Donnerstag", fri: "Freitag", sat: "Samstag", sun: "Sonntag" };
+    return `<div class="card"><span class="h2">Heizsaison</span>
+      <div class="rows" style="margin-top:12px">
+        <span class="lbl">Heizsaison-Schalter<small>Dein Helfer, mit dem du die Heizperiode festlegst. Ist er aus, bleiben alle Thermostate aus, Fenster werden ignoriert und es gibt keine Fenster-Nachrichten. Lüftungs- und Schimmelhinweise bleiben aktiv. Ohne Schalter ist immer Heizsaison.</small></span>
+        <span><select data-act="gset" data-k="season_entity"><option value="">keiner – immer Heizsaison</option>${helpers.map((e) => `<option value="${esc(e)}" ${s.season_entity === e ? "selected" : ""}>${esc(this.name(e))} (${esc(e)})</option>`).join("")}</select>
+        ${st ? `<span class="badge ${st.state === "on" ? "ok" : "warnb"}" style="margin-left:8px">${st.state === "on" ? "Heizsaison" : "Heizpause"}</span>` : ""}</span>
+      </div></div>
+
+      <div class="card"><span class="h2">Ventilschutz</span>
+      <p class="hint">Außerhalb der Heizsaison (Heizsaison-Schalter aus oder Sommerpause) öffnen alle Thermostate einmal im Monat für ein paar Minuten ganz und schließen danach wieder. So setzen sich die Ventile nicht fest. Wurde ein Termin verpasst, holt SmartHeat ihn nach.</p>
+      <div class="rows">
+        <span class="lbl">Ventilschutz</span><label class="switch"><input type="checkbox" data-act="gset" data-k="valve_exercise_enabled" ${s.valve_exercise_enabled ? "checked" : ""}><span></span></label>
+        ${s.valve_exercise_enabled ? `${n("valve_exercise_day", "Am Tag des Monats", "1–28", "", 'min="1" max="28" step="1"')}
+        <span class="lbl">Um</span><span><input type="time" data-act="gset" data-k="valve_exercise_time" value="${esc(s.valve_exercise_time)}"> Uhr</span>
+        ${n("valve_exercise_minutes", "Ventil offen halten", "", "Minuten", 'min="2" max="30" step="1"')}` : ""}
+      </div>
+      <p class="hint" style="margin-top:12px">Zuletzt: ${dt(h.exercise_last)}${s.valve_exercise_enabled && h.out_of_season ? ` · nächster Termin: ${dt(h.exercise_next)}` : s.valve_exercise_enabled ? " · startet automatisch, sobald keine Heizsaison ist" : ""}</p>
+      ${this.isAdmin ? `<button class="btn ghost" data-act="exercise" ${h.exercise_active ? "disabled" : ""}>${h.exercise_active ? "Läuft gerade …" : "Jetzt ausführen"}</button>` : ""}
+      </div>
+
+      <div class="card"><span class="h2">Freie Tage</span>
+      <p class="hint">An Feiertagen, Brückentagen oder im Homeoffice gelten die Heizzeiten eines anderen Wochentags, zum Beispiel wie am Sonntag.</p>
+      <div class="rows">
+        <span class="lbl">Erkennen über<small>Arbeitstag-Sensor (Integration „Workday“: aus = frei) oder einen Kalender</small></span>
+        <select data-act="gset" data-k="free_day_entity"><option value="">nicht verwenden</option>${freeEnts.map((e) => `<option value="${esc(e)}" ${s.free_day_entity === e ? "selected" : ""}>${esc(this.name(e))} (${esc(e)})</option>`).join("")}
+          ${s.free_day_entity && !freeEnts.includes(s.free_day_entity) ? `<option value="${esc(s.free_day_entity)}" selected>${esc(s.free_day_entity)}</option>` : ""}</select>
+        ${s.free_day_entity && s.free_day_entity.startsWith("calendar.") ? `<span class="lbl">Nur Termine mit diesen Wörtern<small>Durch Komma getrennt, z. B. „Feiertag, Urlaub, Homeoffice“. Leer = alle ganztägigen Termine.</small></span>
+          <input type="text" data-act="gset" data-k="free_day_keywords" value="${esc(s.free_day_keywords)}" placeholder="Feiertag, Homeoffice">` : ""}
+        ${s.free_day_entity ? `<span class="lbl">Dann heizen wie am</span><select data-act="gset" data-k="free_day_profile">${Object.entries(dayNames).map(([k, l]) => `<option value="${k}" ${s.free_day_profile === k ? "selected" : ""}>${l}</option>`).join("")}</select>` : ""}
+      </div>
+      ${s.free_day_entity ? `<p class="hint" style="margin-top:12px">${Object.keys(h.free_days || {}).length ? "Erkannt: " + Object.entries(h.free_days).map(([d, r]) => `${new Date(d).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" })} (${esc(r)})`).join(", ") : "In den nächsten Tagen ist kein freier Tag erkannt."}</p>` : ""}
+      </div>`;
+  }
+
+  _healthSettings() {
+    const s = this.config.settings; const rooms = Object.keys(this.config.rooms);
+    const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
+    const dayNames = { mon: "Montag", tue: "Dienstag", wed: "Mittwoch", thu: "Donnerstag", fri: "Freitag", sat: "Samstag", sun: "Sonntag" };
+    const total = rooms.reduce((x, a) => x + ((this.healthData && this.healthData[a]) || []).filter((y) => y.issue).length, 0);
+    return `<div class="card"><span class="h2">Sensor-Check</span> ${this.healthData ? `<span class="badge ${total ? "warnb" : "ok"}">${total ? `${total} Problem${total > 1 ? "e" : ""}` : "alles in Ordnung"}</span>` : ""}
+      <p class="hint">Prüft alle Fenster-, Temperatur- und Feuchtesensoren sowie die Thermostate. Ob ein Gerät noch lebt, erkennt SmartHeat an allen seinen Werten (z. B. Batterie oder Funksignal) – ein Fensterkontakt, der tagelang zu ist, gilt also nicht als defekt, solange er sich meldet. Probleme erscheinen auf der Startseite und auf Wunsch als Nachricht („Sensor-Problem“).</p>
+      <div class="rows">
+        <span class="lbl">Sensor-Check</span><label class="switch"><input type="checkbox" data-act="gset" data-k="health_enabled" ${s.health_enabled ? "checked" : ""}><span></span></label>
+        ${s.health_enabled ? `${n("health_stale_hours_sensor", "Temperatur-/Feuchtesensor ohne Lebenszeichen", "", "Stunden", 'min="1" max="48"')}
+        ${n("health_stale_hours_window", "Fenster-/Türsensor ohne Lebenszeichen", "Viele Kontakte melden sich nur ca. stündlich", "Stunden", 'min="2" max="96"')}
+        ${n("health_stale_hours_thermostat", "Thermostat ohne Lebenszeichen", "", "Stunden", 'min="1" max="48"')}
+        ${n("no_heat_minutes", "„Heizkörper wird nicht warm“ nach", "Thermostat heizt, Raum wird aber nicht wärmer", "Minuten", 'min="30" max="360" step="15"')}` : ""}
+      </div>
+      ${s.health_enabled && rooms.length ? `<details><summary>Alle Sensoren anzeigen</summary>${rooms.map((a) => `<div class="section" style="margin-top:12px">${esc(this.area(a).name)}</div>${this._sensorCheck(a, false)}`).join("")}</details>` : ""}
+      </div>
+
+      <div class="card"><span class="h2">Wochenbericht</span>
+      <p class="hint">Einmal pro Woche eine kurze Nachricht mit Heizzeit und Fensterzeiten je Raum und offenen Sensor-Problemen. Wer ihn bekommt, legst du oben bei den Benachrichtigungen fest („Wochenbericht“).</p>
+      <div class="rows">
+        <span class="lbl">Senden am</span><select data-act="gset" data-k="weekly_report_day">${Object.entries(dayNames).map(([k, l]) => `<option value="${k}" ${s.weekly_report_day === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <span class="lbl">Um</span><span><input type="time" data-act="gset" data-k="weekly_report_time" value="${esc(s.weekly_report_time)}"> Uhr</span>
+      </div>
+      <button class="btn ghost" data-act="reportpreview" style="margin-top:12px">Vorschau anzeigen</button><pre id="report-preview" style="white-space:pre-wrap;font-family:inherit;background:var(--card2);padding:10px;border-radius:10px;display:none"></pre>
+      </div>`;
+  }
+
+
+  _entityOptions(filter, current) {
+    const ids = Object.keys(this.hass.states).filter(filter).sort((a, b) => this.name(a).localeCompare(this.name(b), "de"));
+    return ids.map((e) => `<option value="${esc(e)}" ${current === e ? "selected" : ""}>${esc(this.name(e))} (${esc(e)})</option>`).join("");
+  }
+
+  _profileSettings() {
+    const s = this.config.settings; const h = this.status.house || {};
+    const profs = s.profiles || ["Normal"];
+    return `<div class="card"><span class="h2">Heizprofile</span>
+      <p class="hint">Verschiedene Heizzeiten für verschiedene Situationen, z. B. „Homeoffice“, „Schichtdienst“ oder „Gäste“. Jeder Raum kann für jedes Profil eigene Heizzeiten haben (unter Heizzeiten), sonst gelten die normalen.</p>
+      <div class="checks" style="margin-bottom:10px">${profs.map((p) => `<span class="badge ${p === h.profile ? "ok" : ""}" style="font-size:14px;padding:5px 12px">${esc(p)}${p === h.profile ? " – aktiv" : ""}
+        ${p !== "Normal" && this.isAdmin ? `<button class="iconbtn" style="width:24px;height:24px" data-act="profdel" data-p="${esc(p)}" title="Profil löschen">${icon("trash", 14)}</button>` : ""}</span>`).join("")}</div>
+      ${this.isAdmin ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><input type="text" id="newprof" placeholder="Neues Profil, z. B. Homeoffice"><button class="btn ghost" data-act="profadd">Hinzufügen</button></div>` : ""}
+      <div class="rows" style="margin-top:12px">
+        <span class="lbl">Aktives Profil</span><select data-act="gset" data-k="active_profile" ${s.profile_entity ? "disabled" : ""}>${profs.map((p) => `<option ${p === s.active_profile ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+        <span class="lbl">Oder umschalten über<small>Eine Auswahl-Liste (input_select), deren Optionen wie die Profile heißen – praktisch für Automationen. Außerdem gibt es die Aktion smartheat.set_profile.</small></span>
+        <select data-act="gset" data-k="profile_entity"><option value="">keine</option>${this._entityOptions((e) => e.startsWith("input_select.") || e.startsWith("select."), s.profile_entity)}</select>
+      </div></div>`;
+  }
+
+  _energySettings() {
+    const s = this.config.settings; const h = this.status.house || {};
+    const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
+    const sw = (k, label, help) => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] ? "checked" : ""}><span></span></label>`;
+    const sel = (k, label, help, filter, none = "keiner") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><select data-act="gset" data-k="${k}"><option value="">${none}</option>${this._entityOptions(filter, s[k])}</select>`;
+    const isSensor = (dc) => (e) => e.startsWith("sensor.") && (!dc || this.hass.states[e].attributes.device_class === dc || (dc === "power" && /W$/.test(this.hass.states[e].attributes.unit_of_measurement || "")));
+    const litreSensors = Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.") && !e.startsWith("sensor.smartheat_") && /^(l|L|liter|Liter)$/.test(this.hass.states[e].attributes.unit_of_measurement || "")).sort();
+    const pv = h.pv || {};
+    return `<div class="card"><span class="h2">Heizöl</span>
+      <p class="hint">Aus dem Füllstand (z. B. Oilfox) berechnet SmartHeat den Verbrauch pro Tag, erkennt Nachfüllungen, rechnet Kosten aus und schätzt, wie lange das Öl noch reicht.</p>
+      <div class="rows">
+        <span class="lbl">Tank-Füllstand (Liter)<small>Mehrere Tanks werden addiert</small></span>
+        <div class="checks" style="margin:0">${litreSensors.length ? litreSensors.map((e) => `<label class="tg"><input type="checkbox" data-act="oilpick" value="${esc(e)}" ${(s.oil_entities || []).includes(e) ? "checked" : ""}> ${esc(this.name(e))}</label>`).join("") : `<span class="sub">Kein Sensor mit Einheit „L“ gefunden.</span>`}</div>
+        ${n("oil_price", "Heizölpreis", "Für die Kostenberechnung", "€ pro Liter", 'step="0.01" min="0.3" max="3"')}
+        ${n("oil_warn_litres", "Erinnern ab", "Nachricht „Heizöl wird knapp“", "Liter", 'step="50" min="0"')}
+        ${n("oil_warn_days", "… oder wenn es nur noch so lange reicht", "", "Tage", 'min="1" max="120"')}
+      </div></div>
+
+      <div class="card"><span class="h2">Sonnenstrom zum Heizen</span>
+      <p class="hint">Bei PV-Überschuss schaltet SmartHeat den Heizstab ein und lässt Klimaanlagen (im jeweiligen Raum unter Einrichtung zugeordnet) mit Sonnenstrom heizen. Wird wieder Strom aus dem Netz bezogen, schaltet es nacheinander ab – mit Mindestlaufzeiten, damit nichts ständig schaltet.</p>
+      ${pv.enabled ? `<p class="sub">Gerade ${pv.surplus == null ? "kein Messwert" : pv.surplus >= 0 ? `<b>${Math.round(pv.surplus)} W</b> Überschuss` : `<b>${Math.round(-pv.surplus)} W</b> Netzbezug`}${pv.running && pv.running.length ? ` · läuft: ${pv.running.map((c) => (c === "rod" ? "Heizstab" : `Klima ${esc(this.area(c.slice(3)).name)}`)).join(", ")}` : ""}${pv.blocked ? ` · ${esc(pv.blocked)}` : ""}</p>` : ""}
+      <div class="rows">
+        ${sw("pv_enabled", "Mit Sonnenstrom heizen", "")}
+        ${sel("pv_grid_entity", "Netz-Leistung (Solax)", "Sensor für Einspeisung/Bezug in W oder kW", isSensor("power"), "bitte wählen")}
+        <span class="lbl">Vorzeichen</span><select data-act="gset" data-k="pv_grid_sign"><option value="export_positive" ${s.pv_grid_sign === "export_positive" ? "selected" : ""}>positiv = Einspeisung</option><option value="import_positive" ${s.pv_grid_sign === "import_positive" ? "selected" : ""}>positiv = Netzbezug</option></select>
+        ${sel("pv_battery_entity", "Hausbatterie (optional)", "Erst heizen, wenn die Batterie voll genug ist", isSensor("battery"))}
+        ${s.pv_battery_entity ? n("pv_battery_min_soc", "Batterie mindestens", "", "%", 'min="0" max="100" step="5"') : ""}
+        <span class="lbl">Reihenfolge</span><select data-act="gset" data-k="pv_priority"><option value="rod_first" ${s.pv_priority === "rod_first" ? "selected" : ""}>zuerst Heizstab, dann Klimaanlagen</option><option value="rooms_first" ${s.pv_priority === "rooms_first" ? "selected" : ""}>zuerst Klimaanlagen, dann Heizstab</option></select>
+        ${n("pv_margin", "Reserve", "So viel Überschuss muss zusätzlich übrig sein", "W", 'step="50" min="0" max="2000"')}
+        ${n("pv_min_on", "Mindestens an", "", "Minuten", 'min="1" max="120"')}
+        ${n("pv_min_off", "Mindestens aus", "", "Minuten", 'min="1" max="120"')}
+        ${n("pv_trv_reduce", "Heizkörper absenken, solange die Klimaanlage heizt", "Spart Öl", "°C", 'step="0.5" min="0" max="5"')}
+        ${n("pv_ac_boost", "Klimaanlage darf wärmer heizen als geplant um", "Speichert Sonnenwärme im Raum", "°C", 'step="0.5" min="0" max="3"')}
+      </div>
+      <div class="section">Heizstab</div>
+      <div class="rows">
+        ${sel("rod_entity", "Schalter (z. B. Shelly)", "", (e) => e.startsWith("switch.") || e.startsWith("input_boolean."))}
+        ${s.rod_entity ? `${n("rod_power", "Leistung", "", "W", 'step="100" min="200" max="9000"')}
+          ${sel("rod_power_entity", "Leistungsmessung (optional)", "z. B. Shelly-Leistung – für genaue kWh", isSensor("power"))}
+          ${sel("rod_temp_entity", "Wassertemperatur (optional)", "", isSensor("temperature"))}
+          ${s.rod_temp_entity ? n("rod_max_temp", "Abschalten ab", "", "°C", 'min="30" max="90"') : ""}
+          ${sw("rod_pv", "Heizstab mit Sonnenstrom steuern", "Aus = SmartHeat schaltet ihn nicht, zählt aber den Verbrauch")}` : ""}
+      </div></div>`;
+  }
+
+  _suggestionSettings() {
+    const list = this.suggestions;
+    return `<div class="card"><span class="h2">Heizplan-Vorschläge</span>
+      <p class="hint">SmartHeat schaut sich an, wann ihr in den letzten 4 Wochen tatsächlich heimgekommen seid, und schlägt passende Heizzeiten vor. Dafür muss die Anwesenheit (Personen) in Home Assistant aufgezeichnet werden.</p>
+      ${list == null ? `<button class="btn ghost" data-act="loadsug">Vorschläge berechnen</button>`
+        : !list.length ? `<p class="sub">Keine Vorschläge – eure Heizzeiten passen zu euren Gewohnheiten${this.sugDays != null ? ` (${this.sugDays} Tage Daten)` : ""}.</p>`
+        : list.map((g, i) => `<div class="therm"><div class="therm-head"><span class="n">${esc(this.area(g.area_id).name)} · ${DAY_LONG[g.day]}</span></div>
+          <p style="margin:6px 0">Heizbeginn am Nachmittag <b>${g.current}</b> → <b>${g.suggested} Uhr</b></p><p class="hint" style="margin:0 0 8px">${esc(g.reason)} (${g.samples}× beobachtet)</p>
+          ${this.isAdmin ? `<button class="btn" data-act="sugapply" data-i="${i}">Übernehmen</button> <button class="btn ghost" data-act="sugdismiss" data-i="${i}">Nicht vorschlagen</button>` : ""}</div>`).join("")}
+    </div>`;
+  }
+
+  _assistBackupSettings() {
+    const a = this.config.assist;
+    return `<div class="card"><span class="h2">Sprachsteuerung (Assist)</span>
+      <p class="hint">${a === "installiert" || a === "aktuell" ? "Die deutschen Sätze sind eingerichtet." : a === "eigene Datei behalten" ? "Du hast die Datei custom_sentences/de/smartheat.yaml angepasst – SmartHeat überschreibt sie nicht." : `Status: ${esc(a || "unbekannt")}`} Beispiele:</p>
+      <ul class="hint" style="margin-top:0"><li>„Mach das Bad warm“ · „Boost im Wohnzimmer“</li><li>„Wie warm ist es in der Werkstatt?“</li><li>„Im Bad zurück zum Heizplan“ · „Wie läuft die Heizung?“</li><li>„Wir fahren in den Urlaub“ · „Urlaubsmodus aus“</li></ul></div>
+      <div class="card"><span class="h2">Sicherung</span>
+      <p class="hint">Alle Räume, Heizzeiten und Einstellungen als Datei speichern oder wiederherstellen.</p>
+      <button class="btn ghost" data-act="export">Sicherung herunterladen</button>
+      ${this.isAdmin ? `<label class="btn ghost" style="display:inline-block">Sicherung einspielen<input type="file" accept=".json,application/json" data-act="import" style="display:none"></label>` : ""}</div>`;
+  }
+
+  _energy() {
+    const e = (this.status.house || {}).energy || {}; const pv = (this.status.house || {}).pv || {};
+    if (!e.configured && !pv.enabled && !this.config.settings.rod_entity) return `<div class="card"><span class="h2">Energie</span><p class="sub">Wähle unter Einstellungen → Heizöl deine Tank-Sensoren (z. B. Oilfox) und richte „Sonnenstrom zum Heizen“ ein.</p>${this.isAdmin ? `<button class="btn" data-act="nav" data-view="settings">Zu den Einstellungen</button>` : ""}</div>`;
+    const euro = (v) => (v == null ? "–" : v.toLocaleString("de-DE", { style: "currency", currency: "EUR" }));
+    const days = (e.days || []).slice(-30);
+    this.charts = {};
+    const oilBars = days.map((d) => ({ label: new Date(d.date).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" }), value: d.oil || 0 }));
+    const hddBars = days.map((d) => ({ label: new Date(d.date).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" }), value: d.hdd || 0 }));
+    const pvBars = days.map((d) => ({ label: new Date(d.date).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" }), value: (d.pv_wh || 0) / 1000 }));
+    this.charts.oil = { bars: oilBars, fmt: (v) => `${num(v)} l` }; this.charts.hdd = { bars: hddBars, fmt: (v) => `${num(v)} Gradtage` }; this.charts.pvb = { bars: pvBars, fmt: (v) => `${num(v)} kWh` };
+    return `<div class="stack">
+      ${e.configured ? `<div class="card"><span class="h2">Heizöl</span>
+        <div class="kv" style="margin-top:12px">
+          <div><div class="k">Im Tank</div><div class="v">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</div></div>
+          <div><div class="k">Reicht bei diesem Wetter</div><div class="v">${e.reach_days ? `~${e.reach_days} Tage` : "wird gelernt"}</div>${e.reach_date ? `<div class="sub">bis ca. ${new Date(e.reach_date).toLocaleDateString("de-DE", { day: "numeric", month: "long" })}</div>` : ""}</div>
+          <div><div class="k">Heute</div><div class="v">${num(e.today)} l</div></div>
+          <div><div class="k">Dieser Monat</div><div class="v">${num(e.month)} l</div><div class="sub">${euro(e.month_cost)}</div></div>
+          <div><div class="k">Heizsaison (ab Juli)</div><div class="v">${Math.round(e.season || 0).toLocaleString("de-DE")} l</div><div class="sub">${euro(e.season_cost)} · ${Math.round(e.season_kwh || 0).toLocaleString("de-DE")} kWh</div></div>
+          <div><div class="k">Verbrauch je Gradtag</div><div class="v">${e.litres_per_hdd != null ? num(e.litres_per_hdd) + " l" : "–"}</div><div class="sub">wetterbereinigt – je kleiner, desto sparsamer</div></div>
+        </div>
+        ${e.refills && e.refills.length ? `<p class="hint" style="margin-top:12px">Letzte Befüllungen: ${e.refills.map((r) => `${new Date(r.date).toLocaleDateString("de-DE")} (${r.litres.toLocaleString("de-DE")} l)`).join(", ")}</p>` : ""}</div>
+      <div class="card"><span class="h2">Ölverbrauch pro Tag</span><p class="sub">Letzte 30 Tage. Oilfox misst nur wenige Male am Tag – einzelne Tage können daher schwanken.</p>${barChart("oil", oilBars, { unit: " l", emptyText: "Noch keine Verbrauchsdaten – kommt mit den nächsten Messungen." })}</div>
+      <div class="card"><span class="h2">Kälte pro Tag (Heizgradtage)</span><p class="sub">Je kälter es draußen ist, desto höher der Balken. So lässt sich der Verbrauch fair zwischen milden und kalten Tagen vergleichen.</p>${barChart("hdd", hddBars, { unit: "", color: "var(--s1)", emptyText: "Noch keine Daten." })}</div>` : ""}
+      ${pv.enabled || this.config.settings.rod_entity ? `<div class="card"><span class="h2">Sonnenstrom zum Heizen</span>
+        <div class="kv" style="margin-top:12px">
+          <div><div class="k">Gerade</div><div class="v">${pv.surplus == null ? "–" : pv.surplus >= 0 ? `${Math.round(pv.surplus)} W Überschuss` : `${Math.round(-pv.surplus)} W Bezug`}</div></div>
+          <div><div class="k">Diesen Monat mit Sonne geheizt</div><div class="v">${num(e.pv_kwh_month)} kWh</div><div class="sub">spart etwa ${num(e.pv_saved_litres_month)} l Heizöl</div></div>
+          <div><div class="k">Heizstab</div><div class="v">${pv.rod_on ? "an" : "aus"}</div></div>
+        </div>
+        ${(pv.consumers || []).length ? `<table class="data" style="margin-top:12px"><tr><th>Verbraucher</th><th class="r">Leistung</th><th class="r">Status</th></tr>${pv.consumers.map((c) => `<tr><td>${c.id === "rod" ? "Heizstab" : `Klimaanlage ${esc(this.area(c.id.slice(3)).name)}`}</td><td class="r">${Math.round(c.power)} W</td><td class="r">${c.on ? `<span class="heat">läuft mit Sonnenstrom</span>` : c.allowed ? "bereit" : `<span class="sub">nicht nötig</span>`}</td></tr>`).join("")}</table>` : ""}
+      </div>
+      <div class="card"><span class="h2">Mit Sonnenstrom geheizt pro Tag</span>${barChart("pvb", pvBars, { unit: " kWh", color: "var(--s2)", emptyText: "Noch nichts mit Sonnenstrom geheizt." })}</div>` : ""}
+    </div>`;
+  }
+
+  async _loadSuggestions() {
+    try { const r = await this.ws("smartheat/suggestions"); this.suggestions = r.suggestions; this.sugDays = r.days_of_data; } catch (e) { this.suggestions = []; }
+  }
+
+  _presenceSettings() {
+    const s = this.config.settings; const h = this.status.house || {}; const persons = h.persons || [];
+    const chosen = s.presence_persons && s.presence_persons.length ? s.presence_persons : persons.map((p) => p.entity_id);
+    const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
+    return `<div class="card"><span class="h2">Anwesenheit</span>
+      <div class="rows" style="margin-top:12px">
+        <span class="lbl">Absenken, wenn niemand zu Hause ist<small>Nutzt die Personen aus Home Assistant (z. B. über die Companion-App)</small></span>
+        <label class="switch"><input type="checkbox" data-act="gset" data-k="presence_enabled" ${s.presence_enabled ? "checked" : ""}><span></span></label>
+        ${s.presence_enabled ? `
+        <span class="lbl">Wer wohnt hier?</span><div class="checks" style="margin:0">${persons.length ? persons.map((p) => `<label class="tg"><input type="checkbox" data-act="person" value="${esc(p.entity_id)}" ${chosen.includes(p.entity_id) ? "checked" : ""}> ${esc(p.name)} <span class="sub">(${p.home ? "zu Hause" : "unterwegs"})</span></label>`).join("") : `<span class="sub">In Home Assistant sind keine Personen angelegt.</span>`}</div>
+        ${n("away_delay", "Absenken nach", "Wenn wirklich alle weg sind", "Minuten", 'min="0" max="240" step="5"')}
+        ${n("away_temp", "Höchstens so warm, solange niemand da ist", "Räume, die laut Plan kühler sind, bleiben kühler", "°C", 'min="10" max="22" step="0.5"')}
+        <span class="lbl">Heimkehr erkennen und vorheizen<small>Aus Entfernung und Geschwindigkeit wird die Ankunft geschätzt. Die Heizung startet so früh, dass es beim Heimkommen warm ist.</small></span>
+        <label class="switch"><input type="checkbox" data-act="gset" data-k="return_enabled" ${s.return_enabled ? "checked" : ""}><span></span></label>
+        ${s.return_enabled ? n("return_near_km", "Spätestens heizen ab", "Entfernung, ab der auf jeden Fall geheizt wird", "km", 'min="0.5" max="50" step="0.5"') : ""}` : ""}
+      </div>
+      ${s.presence_enabled && h.presence ? `<p class="hint" style="margin-top:12px">Gerade: ${h.presence === "home" ? "jemand ist zu Hause" : h.presence === "away" ? "niemand zu Hause – Heizung abgesenkt" : `${esc(h.returning ? h.returning.name : "")} ist auf dem Heimweg`}.</p>` : ""}
+    </div>`;
+  }
+
+  _vacationSettings() {
+    const s = this.config.settings; const h = this.status.house || {};
+    const local = (iso) => { if (!iso) return ""; const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+    const planned = s.vacation_start && s.vacation_end && new Date(s.vacation_end) > new Date();
+    const helpers = Object.keys(this.hass.states).filter((e) => /^(input_boolean|switch|binary_sensor)\./.test(e)).sort((a, b) => this.name(a).localeCompare(this.name(b), "de"));
+    const hs = s.vacation_entity ? this.hass.states[s.vacation_entity] : null;
+    return `<div class="card"><span class="h2">Urlaub</span>
+      <p class="hint">Während des Urlaubs bleibt die Heizung auf niedriger Temperatur. Zur Rückkehr heizt SmartHeat rechtzeitig wieder auf.</p>
+      <div class="rows" style="margin-bottom:14px">
+        <span class="lbl">Urlaubsmodus-Schalter<small>Dein Helfer (z. B. input_boolean), den du auch für andere Automationen nutzt. Ist er an, ist Urlaub. Ist zusätzlich unten eine Rückkehr eingetragen, wird bis dahin wieder aufgeheizt.</small></span>
+        <span><select data-act="gset" data-k="vacation_entity"><option value="">keiner</option>${helpers.map((e) => `<option value="${esc(e)}" ${s.vacation_entity === e ? "selected" : ""}>${esc(this.name(e))} (${esc(e)})</option>`).join("")}</select>
+        ${hs ? `<span class="badge ${hs.state === "on" ? "warnb" : "ok"}" style="margin-left:8px">${hs.state === "on" ? "an – Urlaub aktiv" : "aus"}</span>` : ""}</span>
+      </div>
+      <div class="rows">
+        <span class="lbl">Von<small>Leer = ab sofort</small></span><input type="datetime-local" id="vac-start" value="${local(s.vacation_start)}">
+        <span class="lbl">Bis (Rückkehr)</span><input type="datetime-local" id="vac-end" value="${local(s.vacation_end)}">
+        <span class="lbl">Temperatur im Urlaub</span><span><input type="number" data-act="gset" data-k="vacation_temp" value="${esc(s.vacation_temp)}" min="5" max="20" step="0.5"> °C</span>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn" data-act="vacset">${planned ? "Urlaub ändern" : "Urlaub planen"}</button>
+        ${planned ? `<button class="btn ghost" data-act="vacend">${h.vacation_until ? "Urlaub beenden" : "Urlaub löschen"}</button>` : ""}</div>
+      ${planned ? `<p class="hint">${h.vacation_until ? "Der Urlaubsmodus ist gerade aktiv." : `Geplant ab ${new Date(s.vacation_start).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" })} Uhr.`}</p>` : ""}
+    </div>`;
+  }
+
+  _notifySettings() {
+    const s = this.config.settings; const info = this.config.notify_info || {};
+    const services = (this.config.notify_services || []).filter((x) => !["notify", "send_message", "persistent_notification"].includes(x));
+    const targets = s.notify_targets || []; const labels = this.config.notify_events || {};
+    const pname = (p) => (p ? this.name(p) : "");
+    const pretty = (svc) => { const m = svc.match(/^mobile_app_(.+)$/); return m ? `Handy: ${m[1].replace(/_/g, " ")}` : svc.replace(/_/g, " "); };
+    const homeBadge = (h) => (h === true ? `<span class="badge ok">zu Hause</span>` : h === false ? `<span class="badge warnb">unterwegs</span>` : "");
+    const persons = Object.keys(this.hass.states).filter((e) => e.startsWith("person.")).sort();
+    const evKeys = Object.keys(labels).filter((k) => s.presence_enabled || (k !== "away" && k !== "returning"));
+    const groups = services.filter((x) => info[x] && info[x].group); const devices = services.filter((x) => !(info[x] && info[x].group));
+    const card = (svc) => {
+      const t = targets.find((x) => x.service === svc); const inf = info[svc] || {};
+      const who = inf.group
+        ? `<div class="sub" style="margin-top:6px">Mitglieder: ${inf.members.length ? inf.members.map((m) => `${esc(m.person ? pname(m.person) : pretty(m.service))} ${homeBadge(m.home)}`).join(" · ") : "keine gefunden"}</div>`
+        : `<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="sub">Gehört zu</span>
+            <select data-act="nperson" data-svc="${esc(svc)}">
+              <option value="" ${!(s.notify_person_map || {})[svc] ? "selected" : ""}>${inf.auto_person ? `automatisch: ${esc(pname(inf.auto_person))}` : "unbekannt – immer zustellen"}</option>
+              ${persons.map((p) => `<option value="${esc(p)}" ${(s.notify_person_map || {})[svc] === p ? "selected" : ""}>${esc(pname(p))}</option>`).join("")}
+              <option value="-" ${(s.notify_person_map || {})[svc] === "-" ? "selected" : ""}>niemandem – immer zustellen</option></select>
+            ${homeBadge(inf.home)}${inf.pending ? `<span class="badge warnb">${inf.pending} Nachricht${inf.pending > 1 ? "en" : ""} warten auf Ankunft</span>` : ""}</div>`;
+      return `<div class="therm"><div class="therm-head">${icon(inf.group ? "home" : "bell")}<span class="n">${esc(inf.group ? `Gruppe „${svc}“` : pretty(svc))}</span>
+          ${t ? `<button class="btn ghost" data-act="ntest" data-svc="${esc(svc)}">Test senden</button>` : ""}
+          <label class="switch"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" ${t ? "checked" : ""}><span></span></label></div>
+        ${who}
+        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
+    };
+    return `<div class="card"><span class="h2">Benachrichtigungen</span>
+      <p class="hint">Wähle Gruppen oder einzelne Handys und welche Nachrichten sie bekommen. Wer in mehreren gewählten Gruppen ist, bekommt jede Nachricht trotzdem nur einmal. Nachrichten verschwinden vom Handy, sobald sich das Thema erledigt hat.</p>
+      <div class="rows" style="margin-bottom:12px">
+        <span class="lbl">Nur an Personen, die zu Hause sind<small>Wer unterwegs ist, bekommt die Nachricht bei der Ankunft – aber nur, wenn sie dann noch aktuell ist.</small></span>
+        <label class="switch"><input type="checkbox" data-act="gset" data-k="notify_presence" ${s.notify_presence !== false ? "checked" : ""}><span></span></label>
+      </div>
+      ${s.notify_presence !== false ? `<details style="margin-bottom:12px"><summary>Welche Nachrichten kommen auch unterwegs?</summary>
+        <table class="data"><tr><th>Nachricht</th><th>Zu Hause</th><th>Unterwegs</th></tr>
+        <tr><td>Fenster zu lange offen</td><td>sofort</td><td>sofort, wenn <b>niemand</b> zu Hause ist – sonst bei Ankunft, falls noch offen</td></tr>
+        <tr><td>Lüften, genug gelüftet, Temperatursturz, Schimmelgefahr</td><td>sofort</td><td>bei Ankunft, falls noch aktuell</td></tr>
+        <tr><td>Batterie, nicht erreichbar, Sensor-Problem, Übertragung, Heizkörper kalt</td><td>sofort</td><td>bei Ankunft, falls noch nicht behoben</td></tr>
+        <tr><td>Niemand zu Hause, Rückkehr erkannt, Wochenbericht</td><td>sofort</td><td>sofort</td></tr>
+        <tr><td>Ventilschutz</td><td>sofort</td><td>entfällt</td></tr></table>
+        <p class="hint">Während der Ruhezeit werden Nachrichten zurückgehalten und danach zugestellt, falls noch aktuell. „Fenster zu lange offen“ kommt immer sofort.</p></details>` : ""}
+      ${groups.length ? `<div class="section" style="margin-top:6px">Gruppen</div>${groups.map(card).join("")}` : ""}
+      ${devices.length ? `<div class="section">Einzelne Geräte</div>${devices.map(card).join("")}` : ""}
+      ${!services.length ? `<p class="sub">Kein Benachrichtigungsdienst gefunden. Installiere die Home-Assistant-App auf deinem Handy, dann erscheint es hier.</p>` : ""}
+      <div class="rows" style="margin-top:14px">
+        <span class="lbl">Ruhezeit<small>Leer lassen = keine Ruhezeit.</small></span>
+        <span><input type="time" data-act="gset" data-k="notify_quiet_start" value="${esc(s.notify_quiet_start)}"> bis <input type="time" data-act="gset" data-k="notify_quiet_end" value="${esc(s.notify_quiet_end)}"> Uhr</span>
+        <span class="lbl">„Fenster zu lange offen“ nach</span><span><input type="number" data-act="gset" data-k="window_long_minutes" value="${esc(s.window_long_minutes)}" min="5" max="240" step="5"> Minuten</span>
+        <span class="lbl">„Batterie fast leer“ ab</span><span><input type="number" data-act="gset" data-k="battery_low" value="${esc(s.battery_low)}" min="5" max="50" step="5"> %</span>
+      </div></div>`;
+  }
+
+  /* -------------------------------------------------------------- actions */
+  async _action(act, el) {
+    const i = Number(el.dataset.i);
+    const sched = () => this._sched();
+    const dayPts = () => normDay(sched()[this.st.day]);
+    const setDay = (pts) => this.change(() => { sched()[this.st.day] = pts.map((p) => ({ start: p.start, temp: Math.round(Number(p.temp) * 2) / 2 })); });
+    const copyTo = (targets) => { const src = clone(sched()[this.st.day]); this.change(() => targets.forEach((t) => { sched()[t] = clone(src); }));
+      this.toast(`${DAY_LONG[this.st.day]} übernommen für ${targets.filter((t) => t !== this.st.day).map((t) => DAY_LABEL[t]).join(", ")}`); };
+    try {
+      switch (act) {
+        case "menu": this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); break;
+        case "back": this.go(this.st.back === "settings" ? "settings" : "home"); break;
+        case "nav": this.go(el.dataset.view); break;
+        case "open": this.go("room", { room: el.dataset.room, tab: el.dataset.tab || "plan" }); break;
+        case "tab": this.st.tab = el.dataset.tab; this.render(); if (this.st.tab === "device") this._loadDevice(); if (this.st.tab === "stats") this._loadStats(); if (this.st.tab === "setup") this._loadHealth(); break;
+        case "range": this.st.range = el.dataset.r; this.stats = null; this.render(); this._loadStats(); break;
+        case "reset": this.dirty = false; this.go("room", { room: this.st.room, tab: this.st.tab }); break;
+        case "save": await this._save(); break;
+        case "ov": {
+          const s = this.rs(el.dataset.room); const base = s.target ?? (s.current_temperature ?? 20);
+          this.status.rooms[el.dataset.room] = await this.ws("smartheat/override", { area_id: el.dataset.room, temp: Math.min(30, Math.max(5, base + Number(el.dataset.d))) });
+          this._live(); break;
+        }
+        case "boost": this.status.rooms[el.dataset.room] = await this.ws("smartheat/override", { area_id: el.dataset.room, boost: true }); this._live(); this.toast("Boost gestartet."); break;
+        case "copyroom": { const src = this.config.rooms[el.value]; if (!src) break;
+          if (!confirm(`Heizzeiten und Nachtruhe von „${this.area(el.value).name}“ übernehmen? Die bisherigen Zeiten dieses Raums werden ersetzt.`)) { el.value = ""; break; }
+          this.change((x) => { x.schedule = clone(src.schedule); x.night_setback = clone(src.night_setback); }); this.toast("Übernommen – jetzt speichern."); break; }
+        case "ovclear": this.status.rooms[el.dataset.room] = await this.ws("smartheat/override", { area_id: el.dataset.room, clear: true }); this._live(); break;
+        case "enabled": this.change((x) => { x.enabled = el.checked; }); break;
+        case "roomon": this.change((x) => { x.mode = el.checked ? "auto" : "off"; }); break;
+        case "day": this.st.day = el.dataset.day; this.render(); break;
+        case "snap": this.st.snap = Number(el.value); break;
+        case "planfor": this.st.planFor = el.value; this.render(); break;
+        case "ownplan": this.change((x) => { x.thermostats.find((t) => t.entity_id === this.st.planFor).schedule = clone(x.schedule); }); break;
+        case "dropplan": this.change((x) => { x.thermostats.find((t) => t.entity_id === this.st.planFor).schedule = null; this.st.planFor = "room"; }); break;
+        case "ptime": { const pts = dayPts(); const m = pm(el.value || "00:00"); if (m <= 0) { this.toast("Der Tag beginnt immer um 00:00 Uhr."); this.render(); break; } pts[i].start = fm(m); setDay(pts); break; }
+        case "ptemp": { const pts = dayPts(); pts[i].temp = Math.min(30, Math.max(5, Number(el.value))); setDay(pts); break; }
+        case "pstep": { const pts = dayPts(); pts[i].temp = Math.min(30, Math.max(5, pts[i].temp + Number(el.dataset.d))); setDay(pts); break; }
+        case "pdel": { const pts = dayPts(); pts.splice(i, 1); setDay(pts); break; }
+        case "psplit": { const pts = dayPts(); const s = pm(pts[i].start); const end = i + 1 < pts.length ? pm(pts[i + 1].start) : 1440;
+          const mid = Math.round((s + end) / 2 / this.st.snap) * this.st.snap; if (mid <= s || mid >= end) { this.toast("Dieser Zeitraum ist zu kurz zum Teilen."); break; }
+          pts.splice(i + 1, 0, { start: fm(mid), temp: pts[i].temp }); setDay(pts); break; }
+        case "padd": { const pts = dayPts(); const last = pts[pts.length - 1]; const s = pm(last.start); const mid = Math.round((s + 1440) / 2 / 15) * 15;
+          if (mid >= 1440 || mid <= s) { this.toast("Am Tagesende ist kein Platz mehr – nutze „Zeitraum teilen“."); break; }
+          pts.push({ start: fm(mid), temp: last.temp }); setDay(pts); break; }
+        case "copy": copyTo(el.dataset.to === "all" ? DAYS : el.dataset.to === "weekdays" ? DAYS.slice(0, 5) : DAYS.slice(5)); break;
+        case "copy1": if (el.value) copyTo([el.value]); break;
+        case "night": this.change((x) => { const k = el.dataset.k; x.night_setback[k] = k === "enabled" ? el.checked : k === "temp" ? Number(el.value) : el.value; }); break;
+        case "tset": this.change((x) => { const k = el.dataset.k; const t = x.thermostats[i];
+          t[k] = k === "device_backup" ? el.checked : k === "offset" ? Number(el.value) : el.value;
+          if (k === "kind") t.device_backup = this.config.backup_kinds.includes(t.kind); }); break;
+        case "tdel": this.change((x) => { x.thermostats.splice(i, 1); }); break;
+        case "tadd": { const eid = this.shadowRoot.getElementById("addtherm").value; if (!eid) break;
+          const c = this.candidates.flatMap((x) => x.climates).find((x) => x.entity_id === eid);
+          this.change((x) => x.thermostats.push({ entity_id: eid, kind: c.kind, z2m_name: c.z2m_name, device_backup: this.config.backup_kinds.includes(c.kind), offset: 0, schedule: null })); break; }
+        case "push": { const res = await this.ws("smartheat/device_schedule/push", { area_id: this.st.room, entity_id: el.dataset.eid });
+          this.toast(res.length ? "Zeitplan wird übertragen – die Bestätigung erscheint gleich." : "Nichts zu übertragen."); break; }
+        case "preview": { const res = await this.ws("smartheat/device_schedule/preview", { area_id: this.st.room }); const r = res.find((x) => x.entity_id === el.dataset.eid);
+          const box = this.shadowRoot.querySelector(`[data-preview="${CSS.escape(el.dataset.eid)}"]`);
+          if (box && r) box.innerHTML = `<div class="hint">MQTT-Topic: ${esc(r.topic)}</div><pre style="background:var(--card2);padding:10px;border-radius:10px;font-size:12px;overflow:auto">${esc(JSON.stringify(r.payload, null, 2))}</pre>`; break; }
+        case "sauto": this.change((x) => { const k = el.dataset.k; const sk = { window_sensors: "window_entities", temperature_sensors: "temperature_entities", humidity_sensors: "humidity_entities", co2_sensors: "co2_entities" }[k];
+          x[k] = el.value === "auto" ? null : [...(((this.rs(this.st.room) || {})[sk]) || [])]; }); break;
+        case "spick": this.change((x) => { const k = el.dataset.k; const set = new Set(x[k]); el.checked ? set.add(el.value) : set.delete(el.value); x[k] = [...set]; }); break;
+        case "rbool": this.change((x) => { x[el.dataset.k] = el.checked; }); break;
+        case "reportpreview": { const r = await this.ws("smartheat/report_preview"); const box = this.shadowRoot.getElementById("report-preview"); box.textContent = r.text; box.style.display = "block"; break; }
+        case "exercise": this.status.house = await this.ws("smartheat/valve_exercise"); this.render(); this.toast("Ventilschutz gestartet."); break;
+        case "profadd": { const v = this.shadowRoot.getElementById("newprof").value.trim(); if (!v) break;
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { profiles: [...(this.config.settings.profiles || ["Normal"]), v] } }); this.render(); this.toast(`Profil „${v}“ angelegt`); break; }
+        case "profdel": { if (!confirm(`Profil „${el.dataset.p}“ löschen? Die Heizzeiten dafür bleiben in den Räumen gespeichert, werden aber nicht mehr verwendet.`)) break;
+          const settings = { profiles: (this.config.settings.profiles || []).filter((p) => p !== el.dataset.p) };
+          if (this.config.settings.active_profile === el.dataset.p) settings.active_profile = "Normal";
+          this.config.settings = await this.ws("smartheat/settings/save", { settings }); this.render(); break; }
+        case "oilpick": { const set = new Set(this.config.settings.oil_entities || []); el.checked ? set.add(el.value) : set.delete(el.value);
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { oil_entities: [...set] } }); this.toast("Gespeichert"); break; }
+        case "loadsug": await this._loadSuggestions(); this.render(); break;
+        case "sugapply": case "sugdismiss": { const g = this.suggestions[i];
+          const r = await this.ws("smartheat/suggestion/apply", { area_id: g.area_id, day: g.day, current: g.current, suggested: g.suggested, dismiss: act === "sugdismiss" });
+          if (r && r.room) this.config.rooms[g.area_id] = r.room;
+          this.suggestions.splice(i, 1); this.render(); this.toast(act === "sugapply" ? "Heizzeit angepasst." : "Wird nicht mehr vorgeschlagen."); break; }
+        case "export": { const data = await this.ws("smartheat/export");
+          const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+          a.download = `smartheat-sicherung-${new Date().toISOString().slice(0, 10)}.json`; a.click(); break; }
+        case "import": { const f = el.files && el.files[0]; if (!f) break;
+          const data = JSON.parse(await f.text());
+          if (!confirm(`Sicherung vom ${data.exported ? new Date(data.exported).toLocaleString("de-DE") : "?"} mit ${Object.keys(data.rooms || {}).length} Räumen einspielen? Die aktuelle Konfiguration wird ersetzt.`)) break;
+          await this.ws("smartheat/import", { data }); this.config = await this.ws("smartheat/config"); this.status = await this.ws("smartheat/status"); this.render(); this.toast("Sicherung eingespielt."); break; }
+        case "vachelperoff": await this.hass.callService("homeassistant", "turn_off", { entity_id: this.config.settings.vacation_entity }); this.toast("Urlaubsmodus ausgeschaltet."); break;
+        case "vacend": this.config.settings = await this.ws("smartheat/settings/save", { settings: { vacation_start: "", vacation_end: "" } }); this.toast("Urlaubsmodus beendet."); break;
+        case "vacset": {
+          const st = this.shadowRoot.getElementById("vac-start").value || new Date().toISOString(), en = this.shadowRoot.getElementById("vac-end").value;
+          if (!en || new Date(en) <= new Date(st)) { this.toast("Bitte angeben, wann ihr zurückkommt (nach dem Beginn)."); break; }
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { vacation_start: new Date(st).toISOString(), vacation_end: new Date(en).toISOString() } });
+          this.render(); this.toast("Urlaub gespeichert."); break; }
+        case "person": { const set = new Set(this.config.settings.presence_persons || []);
+          const all = (this.status.house.persons || []).map((p) => p.entity_id);
+          if (!set.size) all.forEach((p) => set.add(p));
+          el.checked ? set.add(el.value) : set.delete(el.value);
+          const list = all.every((p) => set.has(p)) ? [] : [...set];
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { presence_persons: list } }); this.toast("Gespeichert"); break; }
+        case "ntarget": { const targets = clone(this.config.settings.notify_targets || []); const svc = el.dataset.svc;
+          const idx = targets.findIndex((t) => t.service === svc);
+          if (el.dataset.ev) { if (idx >= 0) { const ev = new Set(targets[idx].events); el.checked ? ev.add(el.dataset.ev) : ev.delete(el.dataset.ev); targets[idx].events = [...ev]; } }
+          else if (el.checked && idx < 0) targets.push({ service: svc, name: "", events: ["window_long", "ventilation_recommended", "ventilation_done", "mould_risk", "battery_low", "offline", "push_failed"] });
+          else if (!el.checked && idx >= 0) targets.splice(idx, 1);
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { notify_targets: targets } }); this.render(); this.toast("Gespeichert"); break; }
+        case "nperson": { const map = { ...(this.config.settings.notify_person_map || {}) };
+          if (el.value) map[el.dataset.svc] = el.value; else delete map[el.dataset.svc];
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { notify_person_map: map } });
+          this.config.notify_info = await this.ws("smartheat/notify/info"); this.render(); this.toast("Gespeichert"); break; }
+        case "ntest": { const r = await this.ws("smartheat/notify/test", { service: el.dataset.svc }); this.toast(r.ok ? "Testnachricht verschickt." : "Konnte nicht gesendet werden."); break; }
+        case "rset": this.change((x) => { const k = el.dataset.k; x[k] = (k === "window_action" || k === "ac_entity") ? (el.value || null) : el.value === "" ? null : Number(el.value); }); break;
+        case "profedit": this.st.profile = el.dataset.p; this.render(); break;
+        case "profcreate": this.change((x) => { x.profiles = { ...(x.profiles || {}), [this.st.profile]: clone(x.schedule) }; }); break;
+        case "setprofile": this.config.settings = await this.ws("smartheat/settings/save", { settings: { active_profile: el.value } }); this.toast(`Profil „${el.value}“ aktiv`); break;
+        case "floorboost": case "floorreset": await this.hass.callService("smartheat", act === "floorboost" ? "boost" : "reset", { floor: el.dataset.floor }); this.toast(act === "floorboost" ? "Boost für die Etage gestartet." : "Etage wieder nach Plan."); break;
+        case "delroom": if (!confirm("Diesen Raum wirklich aus SmartHeat entfernen?")) break;
+          await this.ws("smartheat/room/delete", { area_id: this.st.room }); delete this.config.rooms[this.st.room]; delete this.status.rooms[this.st.room];
+          this.dirty = false; this.go("home"); break;
+        case "gset": { const k = el.dataset.k; const v = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+          if ((k === "notify_quiet_start" || k === "notify_quiet_end") && !el.value) { /* allowed: empty = no quiet time */ }
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { [k]: v } });
+          if (el.type === "checkbox" || el.tagName === "SELECT" || k === "vacation_temp") this.render();
+          this.toast("Gespeichert"); break; }
+        case "ent": { const id = el.dataset.eid; const dom = el.dataset.domain;
+          if (dom === "switch") await this.hass.callService("switch", el.checked ? "turn_on" : "turn_off", { entity_id: id });
+          else if (dom === "select") await this.hass.callService("select", "select_option", { entity_id: id, option: el.value });
+          else if (dom === "number") await this.hass.callService("number", "set_value", { entity_id: id, value: Number(el.value) });
+          else if (dom === "text") await this.hass.callService("text", "set_value", { entity_id: id, value: el.value });
+          else if (dom === "button") await this.hass.callService("button", "press", { entity_id: id });
+          this.toast("An das Thermostat geschickt"); setTimeout(() => this._loadDevice(), 2500); break; }
+      }
+    } catch (err) { this.toast(`Das hat nicht geklappt: ${err.message || err}`); }
+  }
+
+  async _save() {
+    const isNew = !this.config.rooms[this.st.room];
+    const res = await this.ws("smartheat/room/save", { area_id: this.st.room, room: this.draft });
+    this.config.rooms[this.st.room] = res.room; this.status.rooms[this.st.room] = res.status;
+    this.draft = clone(res.room); this.dirty = false;
+    if (isNew) this.st.tab = "plan";
+    this.render();
+    const pushed = res.room.thermostats.filter((t) => t.device_backup && this.config.backup_kinds.includes(t.kind)).length;
+    this.toast(isNew ? "Raum eingerichtet – SmartHeat regelt jetzt." : pushed ? `Gespeichert. Heizzeiten werden auf ${pushed} Thermostat${pushed > 1 ? "e" : ""} übertragen.` : "Gespeichert.");
+  }
+
+  /* -------------------------------------------------------------- drag */
+  _dragStart(e, handle) {
+    if (!this.isAdmin) return; e.preventDefault();
+    const bar = handle.parentElement; const rect = bar.getBoundingClientRect(); const idx = Number(handle.dataset.drag);
+    const pts = normDay(this._sched()[this.st.day]);
+    const lo = pm(pts[idx - 1].start) + this.st.snap; const hi = (idx + 1 < pts.length ? pm(pts[idx + 1].start) : 1440) - this.st.snap;
+    const segPrev = bar.querySelector(`[data-seg="${idx - 1}"]`); const segCur = bar.querySelector(`[data-seg="${idx}"]`); const tip = handle.querySelector(".tip");
+    handle.classList.add("drag"); let minute = pm(pts[idx].start);
+    const move = (ev) => {
+      const x = Math.min(Math.max(ev.clientX - rect.left, 0), rect.width);
+      minute = Math.min(hi, Math.max(lo, Math.round(((x / rect.width) * 1440) / this.st.snap) * this.st.snap));
+      handle.style.left = `${minute / 14.4}%`; tip.textContent = fm(minute);
+      const ps = pm(pts[idx - 1].start); const ce = idx + 1 < pts.length ? pm(pts[idx + 1].start) : 1440;
+      segPrev.style.width = `${(minute - ps) / 14.4}%`; segCur.style.left = `${minute / 14.4}%`; segCur.style.width = `${(ce - minute) / 14.4}%`;
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      if (lo > hi) return this.render(); pts[idx].start = fm(minute); this.change(() => { this._sched()[this.st.day] = pts; }); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  }
+  _addPointAt(e, bar) {
+    if (!this.isAdmin || e.target.closest(".handle")) return;
+    const rect = bar.getBoundingClientRect(); const minute = Math.round((((e.clientX - rect.left) / rect.width) * 1440) / this.st.snap) * this.st.snap;
+    const pts = normDay(this._sched()[this.st.day]);
+    if (minute <= 0 || minute >= 1440 || pts.some((p) => pm(p.start) === minute)) return;
+    let cur = pts[0]; for (const p of pts) if (pm(p.start) < minute) cur = p;
+    pts.push({ start: fm(minute), temp: cur.temp }); this.change(() => { this._sched()[this.st.day] = normDay(pts); });
+  }
+}
+customElements.define("smartheat-panel", SmartHeatPanel);

@@ -1,0 +1,1084 @@
+"""Room controller: evaluates one room and drives its thermostats."""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import deque
+import logging
+from datetime import datetime, timedelta
+from statistics import mean
+from typing import TYPE_CHECKING
+
+from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.util import dt as dt_util
+
+from .climate_calc import absolute_humidity, comfort_word, mould_risk, ventilation_advice
+from .const import (
+    BACKUP_KINDS,
+    DEFAULT_HEAT_RATE,
+    DEFAULT_NIGHT,
+    KIND_SONOFF,
+    KIND_TADO,
+    SIGNAL_UPDATE,
+)
+from .device_schedule import payload_confirmed, sonoff_legacy_payload, to_aqara_e1, to_sonoff_trvzb
+from .engine import Decision, RoomInputs, decide
+from .health import ROLE_LABEL, Issue, check as health_check, last_seen_iso
+from .helpers import area_entities, entity_device_id
+from .schedule import default_schedule, scheduled_state
+
+if TYPE_CHECKING:
+    from . import SmartHeatManager
+
+_LOGGER = logging.getLogger(__name__)
+OWN_WRITE_GRACE = timedelta(seconds=30)
+VERIFY_TIMEOUT = 60
+
+
+def default_room(area_id: str) -> dict:
+    return {
+        "area_id": area_id,
+        "enabled": True,
+        "mode": "auto",
+        "thermostats": [],
+        "window_sensors": None,        # None = automatic from area
+        "temperature_sensors": None,   # None = automatic from area
+        "humidity_sensors": None,
+        "window_open_delay": None,     # None = global default
+        "window_close_delay": None,
+        "window_action": "off",
+        "schedule": default_schedule(),
+        "night_setback": dict(DEFAULT_NIGHT),
+        "humidity_max": None,          # None = global default
+        "use_presence": True,          # lower when nobody is home
+        "window_drop_detect": False,   # detect open windows by a sudden temperature drop
+        "co2_sensors": None,           # None = automatic from area
+        "ac_entity": None,             # air conditioner (climate) used with solar surplus
+        "ac_pv": True,
+        "ac_power": None,
+        "sunny": False,                # south-facing: a bit lower on sunny days
+        "profiles": {},                # profile name -> schedule (Normal = "schedule")
+    }
+
+
+class ThermostatState:
+    """What SmartHeat last sent to one thermostat."""
+
+    def __init__(self) -> None:
+        self.hvac: str | None = None
+        self.temp: float | None = None
+        self.sent_at: datetime | None = None
+        self.pending_handle = None
+        self.mismatch_since: datetime | None = None
+
+
+class RoomController:
+    def __init__(self, hass: HomeAssistant, manager: SmartHeatManager, area_id: str) -> None:
+        self.hass = hass
+        self.manager = manager
+        self.area_id = area_id
+        self._unsubs: list = []
+        self._window_timer = None
+        self._window_raw_open = False
+        self._raw_open_since: datetime | None = None
+        self.window_open = False           # effective (after delay)
+        self.window_open_since: datetime | None = None
+        self.decision: Decision | None = None
+        self.scheduled = None
+        self.tstates: dict[str, ThermostatState] = {}
+        self.window_entities: list[str] = []
+        self.temp_entities: list[str] = []
+        self.humidity_entities: list[str] = []
+        self.co2_entities: list[str] = []
+        self._calib_at: dict[str, datetime] = {}
+        self.last_error: str | None = None
+        self.mould = None
+        self.advice = None
+        self._inferred: dict[str, bool] = {}
+        self._window_long_sent = False
+        self._offline_since: dict[str, datetime] = {}
+        self._offline_sent: set[str] = set()
+        self._battery_sent: set[str] = set()
+        self._temp_hist: deque = deque(maxlen=120)
+        self.health: dict[str, Issue] = {}
+        self._noheat: dict | None = None
+        self.no_heat: dict | None = None
+        self._drop_until: datetime | None = None
+        self._episode: dict | None = None
+        self._last_vent_event: datetime | None = None
+        self._aired_notified = False
+
+    # ------------------------------------------------------------------ config
+    @property
+    def cfg(self) -> dict:
+        return self.manager.store.rooms[self.area_id]
+
+    @property
+    def settings(self) -> dict:
+        return self.manager.store.settings
+
+    @property
+    def thermostat_ids(self) -> list[str]:
+        return [t["entity_id"] for t in self.cfg.get("thermostats", [])]
+
+    def _setting(self, key: str):
+        value = self.cfg.get(key)
+        return self.settings[key] if value is None else value
+
+    @property
+    def schedule(self) -> dict:
+        """Heating times of the active profile (falls back to the normal schedule)."""
+        name = self.manager.active_profile()
+        return (self.cfg.get("profiles") or {}).get(name) or self.cfg["schedule"]
+
+    @property
+    def override(self) -> dict | None:
+        return self.manager.store.runtime.get("overrides", {}).get(self.area_id)
+
+    # --------------------------------------------------------------- lifecycle
+    async def async_start(self) -> None:
+        self._resolve_entities()
+        tracked = set(self.thermostat_ids) | set(self.window_entities) | set(self.temp_entities) | set(self.humidity_entities) | set(self.co2_entities)
+        if tracked:
+            self._unsubs.append(
+                async_track_state_change_event(self.hass, list(tracked), self._on_state_change)
+            )
+        self._window_raw_open = self._any_window_open()
+        self._raw_open_since = dt_util.now() if self._window_raw_open else None
+        # After a restart an already open window counts as open immediately.
+        self.window_open = self._window_raw_open
+        if self.window_open:
+            self.window_open_since = dt_util.now()
+        self._check_drop()
+        await self.async_evaluate()
+
+    async def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        if self._window_timer:
+            self._window_timer()
+            self._window_timer = None
+        for ts in self.tstates.values():
+            if ts.pending_handle:
+                ts.pending_handle()
+
+    def _resolve_entities(self) -> None:
+        thermo_devices = {d for d in (entity_device_id(self.hass, e) for e in self.thermostat_ids) if d}
+        cfg = self.cfg
+        self.window_entities = (
+            cfg["window_sensors"] if cfg.get("window_sensors") is not None
+            else area_entities(self.hass, self.area_id, "windows", set())
+        )
+        self.temp_entities = (
+            cfg["temperature_sensors"] if cfg.get("temperature_sensors") is not None
+            else area_entities(self.hass, self.area_id, "temperature", thermo_devices)
+        )
+        self.humidity_entities = (
+            cfg["humidity_sensors"] if cfg.get("humidity_sensors") is not None
+            else area_entities(self.hass, self.area_id, "humidity", set())
+        )
+        self.co2_entities = (
+            cfg["co2_sensors"] if cfg.get("co2_sensors") is not None
+            else area_entities(self.hass, self.area_id, "co2", set())
+        )
+
+    # ------------------------------------------------------------- measurements
+    def _numeric(self, entity_ids: list[str], attr: str | None = None) -> float | None:
+        values = []
+        for eid in entity_ids:
+            st = self.hass.states.get(eid)
+            if not st or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                continue
+            raw = st.attributes.get(attr) if attr else st.state
+            try:
+                values.append(float(raw))
+            except (TypeError, ValueError):
+                continue
+        return round(mean(values), 1) if values else None
+
+    def _healthy(self, entity_ids: list[str]) -> list[str]:
+        """Sensors without a problem that would falsify the regulation."""
+        bad = {e for e, i in getattr(self, "health", {}).items() if i.kind in ("unavailable", "stale", "implausible")}
+        return [e for e in entity_ids if e not in bad]
+
+    @property
+    def room_sensor_temperature(self) -> float | None:
+        return self._numeric(self._healthy(self.temp_entities))
+
+    @property
+    def current_temperature(self) -> float | None:
+        return self.room_sensor_temperature or self._numeric(self.thermostat_ids, "current_temperature")
+
+    @property
+    def current_humidity(self) -> float | None:
+        return self._numeric(self._healthy(self.humidity_entities)) or self._numeric(self.thermostat_ids, "current_humidity")
+
+    def _any_window_open(self) -> bool:
+        return any(
+            (st := self.hass.states.get(eid)) is not None and st.state == STATE_ON
+            for eid in self.window_entities
+        )
+
+    # ------------------------------------------------------------------ events
+    @callback
+    def _on_state_change(self, event: Event) -> None:
+        eid = event.data["entity_id"]
+        if eid in self.window_entities:
+            self._handle_window()
+        elif eid in self.thermostat_ids:
+            self._handle_thermostat_change(event)
+        if eid in self.temp_entities or (not self.temp_entities and eid in self.thermostat_ids):
+            if self._check_drop():
+                self.hass.async_create_task(self.async_evaluate())
+        self._notify()
+
+    def _handle_window(self) -> None:
+        raw = self._any_window_open()
+        if raw == self._window_raw_open:
+            return
+        self._window_raw_open = raw
+        self._raw_open_since = dt_util.now() if raw else None
+        self._aired_notified = False
+        self._window_long_sent = False
+        if self._window_timer:
+            self._window_timer()
+            self._window_timer = None
+        if raw == self.window_open:
+            return  # e.g. closed again before the open delay elapsed
+        delay = float(self._setting("window_open_delay" if raw else "window_close_delay")) * 60
+
+        @callback
+        def _apply(_now) -> None:
+            self._window_timer = None
+            self.window_open = raw
+            self.window_open_since = dt_util.now() if raw else None
+            self.hass.async_create_task(self.async_evaluate())
+            self.manager.async_fire_event(
+                "window_open" if raw else "window_closed", self.area_id
+            )
+
+        self._window_timer = async_call_later(self.hass, delay, _apply)
+
+    def _handle_thermostat_change(self, event: Event) -> None:
+        """Detect a manual change made on the device or in another app."""
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        if not old or not new or not self.decision or not self.decision.control:
+            return
+        new_t, old_t = new.attributes.get("temperature"), old.attributes.get("temperature")
+        if new_t is None or new_t == old_t or new.state == "off":
+            return
+        ts = self.tstates.get(new.entity_id)
+        fired = dt_util.as_local(event.time_fired) if getattr(event, "time_fired", None) else dt_util.now()
+        if ts and ts.sent_at and abs(fired - ts.sent_at) < OWN_WRITE_GRACE:
+            return
+        if ts and ts.temp is not None and abs(float(new_t) - ts.temp) < 0.05:
+            return
+        if self.decision.reason in ("window", "room_off"):
+            return
+        # The device's own backup schedule switched: not a user action, re-assert.
+        if self.scheduled and abs(float(new_t) - self.scheduled.temp) < 0.05 and self._is_backup(new.entity_id):
+            if ts:
+                ts.temp = None
+            self.hass.async_create_task(self.async_evaluate())
+            return
+        mode = self.settings["manual_override"]
+        if mode == "ignore":
+            if ts:
+                ts.temp = None
+            self.hass.async_create_task(self.async_evaluate())
+            return
+        _LOGGER.debug("%s: manual change on %s to %s", self.area_id, new.entity_id, new_t)
+        self.hass.async_create_task(self.async_set_override(float(new_t)))
+
+    def _is_backup(self, entity_id: str) -> bool:
+        for t in self.cfg.get("thermostats", []):
+            if t["entity_id"] == entity_id:
+                return bool(t.get("device_backup")) and t.get("kind") in BACKUP_KINDS
+        return False
+
+    # --------------------------------------------------------------- overrides
+    async def async_boost(self, temp: float | None = None, minutes: int | None = None) -> None:
+        await self.async_set_override(
+            float(temp if temp is not None else self.settings["boost_temp"]),
+            int(minutes if minutes is not None else self.settings["boost_minutes"]),
+            boost=True,
+        )
+
+    async def async_set_override(self, temp: float, minutes: int | None = -1, boost: bool = False) -> None:
+        """minutes: -1 = per settings, None = until next switch point, 0 = permanent."""
+        now = dt_util.now()
+        if minutes == -1:
+            minutes = (
+                int(self.settings["manual_override_minutes"])
+                if self.settings["manual_override"] == "duration" else None
+            )
+        if minutes is None:
+            sched = self.scheduled or scheduled_state(self.schedule, self.cfg.get("night_setback"), now)
+            until = sched.next_change
+        elif minutes == 0:
+            until = None
+        else:
+            until = now + timedelta(minutes=minutes)
+        self.manager.store.set_override(self.area_id, {
+            "temp": temp, "until": until.isoformat() if until else None, "set_at": now.isoformat(),
+            "boost": boost,
+        })
+        await self.async_evaluate()
+
+    async def async_clear_override(self) -> None:
+        self.manager.store.set_override(self.area_id, None)
+        await self.async_evaluate()
+
+    # --------------------------------------------------------------- evaluation
+    async def async_evaluate(self) -> None:
+        now = dt_util.now()
+        cfg = self.cfg
+        self.scheduled = scheduled_state(self.schedule, cfg.get("night_setback"), now, self.manager.day_remap)
+        ov = self.override
+        ov_temp = ov_until = None
+        if ov:
+            ov_until = dt_util.parse_datetime(ov["until"]) if ov.get("until") else None
+            if ov_until and now >= ov_until:
+                self.manager.store.set_override(self.area_id, None)
+            else:
+                ov_temp = float(ov["temp"])
+        inputs = RoomInputs(
+            enabled=cfg.get("enabled", True),
+            room_mode=cfg.get("mode", "auto"),
+            window_open=(self.window_open or self.drop_active(now)) and self.manager.season_active(),
+            window_action=cfg.get("window_action", "off"),
+            frost_temp=float(self.settings["frost_temp"]),
+            scheduled=self.scheduled,
+            override_temp=ov_temp,
+            override_until=ov_until,
+            summer=self.manager.summer_active,
+            cold_boost=self.manager.cold_boost,
+            current_temp=self.current_temperature,
+            heat_rate=self.heat_rate()[0],
+            preheat_max_minutes=(
+                float(self.settings["preheat_max_minutes"]) if self.settings["preheat_enabled"] else 0
+            ),
+            vacation_until=(vac := self.manager.vacation_until(now)),
+            vacation_temp=float(self.settings["vacation_temp"]),
+            vacation_return_temp=(
+                scheduled_state(self.schedule, cfg.get("night_setback"), vac, self.manager.day_remap).temp
+                if vac and (self.manager.vacation_info(now) or {}).get("end") else None
+            ),
+            away=self.manager.presence == "away" and cfg.get("use_presence", True),
+            away_temp=float(self.settings["away_temp"]),
+            season_off=not self.manager.season_active(),
+            exercise=self.manager.exercise_active(now) and bool(self.thermostat_ids),
+            exercise_temp=35.0,
+            pv_reduce=float(self.settings["pv_trv_reduce"]) if self.manager.pv.ac_active(self.area_id) else 0.0,
+            sun_reduce=(
+                float(self.settings["sun_reduce"])
+                if self.cfg.get("sunny") and self.manager.sunny_now(now) else 0.0
+            ),
+        )
+        self.decision = decide(inputs, now)
+        self._analyse_air(now)
+        if self.decision.control:
+            for therm in cfg.get("thermostats", []):
+                await self._apply(therm, self.decision, now)
+        self._notify()
+
+    # ------------------------------------------------------------ every minute
+    async def async_tick(self) -> None:
+        now = dt_util.now()
+        await self.async_evaluate()
+        counters = self._counters(now)
+        if self.status_heating():
+            counters["heating"] += 1
+        if self._window_raw_open:
+            counters["window"] += 1
+        self._learn(now)
+        if self._check_drop():
+            await self.async_evaluate()
+        self._check_alerts(now)
+        self._check_health(now)
+        self._check_no_heat(now)
+        await self._auto_calibrate(now)
+        await self._feed_external_temperature(now)
+        self.manager.store.async_delay_save_runtime()
+
+    # ---- open window detected by a sudden temperature drop
+    def drop_active(self, now: datetime | None = None) -> bool:
+        now = now or dt_util.now()
+        return bool(self._drop_until and now < self._drop_until and not self.window_entities_open_known())
+
+    def window_entities_open_known(self) -> bool:
+        """A real window sensor says open – then the sensor logic handles it."""
+        return self._window_raw_open
+
+    def _check_drop(self) -> bool:
+        """Record the room temperature; return True if a new drop was detected."""
+        if not self.cfg.get("window_drop_detect") or not self.manager.season_active():
+            return False
+        now = dt_util.now()
+        temp = self._numeric(self.temp_entities) if self.temp_entities else self._numeric(self.thermostat_ids, "current_temperature")
+        if temp is None:
+            return False
+        self._temp_hist.append((now, temp))
+        window = timedelta(minutes=float(self.settings["drop_detect_minutes"]))
+        recent = [t for ts, t in self._temp_hist if now - ts <= window]
+        if self._drop_until and now < self._drop_until:
+            return False
+        if recent and max(recent) - temp >= float(self.settings["drop_detect_delta"]):
+            self._drop_until = now + timedelta(minutes=float(self.settings["drop_pause_minutes"]))
+            self._temp_hist.clear()
+            self.manager.async_fire_event("window_drop", self.area_id, drop=round(max(recent) - temp, 1))
+            return True
+        return False
+
+    # ---- sensor health
+    def _check_health(self, now: datetime) -> None:
+        if not self.settings["health_enabled"]:
+            self.health = {}
+            return
+        season = self.manager.season_active()
+        ref = self._numeric(self.thermostat_ids, "current_temperature") if not self.status_heating() else None
+        roles = [(e, "window") for e in self.window_entities] + [(e, "temperature") for e in self.temp_entities]
+        roles += [(e, "humidity") for e in self.humidity_entities] + [(e, "thermostat") for e in self.thermostat_ids]
+        found: dict[str, Issue] = {}
+        for eid, role in roles:
+            res = health_check(self.hass, eid, role, self.settings, now,
+                               ref if role == "temperature" else None, season)
+            if res is None:
+                continue
+            kind, text = res
+            if role == "thermostat" and kind in ("unavailable", "battery"):
+                continue  # already reported as "offline" / "battery_low"
+            prev = self.health.get(eid)
+            issue = Issue(eid, role, kind, text, prev.since if prev and prev.kind == kind else now)
+            found[eid] = issue
+            if not prev or prev.kind != kind:
+                st = self.hass.states.get(eid)
+                self.manager.async_fire_event(
+                    "sensor_problem", self.area_id, entity_id=eid, role=role, problem=kind,
+                    name=st.name if st else eid, text=text, role_label=ROLE_LABEL.get(role, role),
+                )
+        resolved = set(self.health) - set(found)
+        self.health = found
+        if resolved:
+            self.hass.async_create_task(self.async_evaluate())
+
+    def sensor_overview(self) -> list[dict]:
+        out = []
+        for role, ids in (("thermostat", self.thermostat_ids), ("window", self.window_entities),
+                          ("temperature", self.temp_entities), ("humidity", self.humidity_entities)):
+            for eid in ids:
+                st = self.hass.states.get(eid)
+                issue = self.health.get(eid)
+                out.append({
+                    "entity_id": eid, "role": role, "role_label": ROLE_LABEL[role],
+                    "name": st.name if st else eid,
+                    "state": st.state if st else None,
+                    "unit": st.attributes.get("unit_of_measurement") if st else None,
+                    "last_seen": last_seen_iso(self.hass, eid),
+                    "issue": issue.as_dict() if issue else None,
+                    "excluded": bool(issue and issue.kind in ("unavailable", "stale", "implausible") and role in ("temperature", "humidity")),
+                })
+        return out
+
+    # ---- automatic thermostat calibration (local_temperature_calibration)
+    def _calibration_entity(self, thermostat_id: str) -> str | None:
+        dev = entity_device_id(self.hass, thermostat_id)
+        if not dev:
+            return None
+        for e in er.async_entries_for_device(er.async_get(self.hass), dev):
+            if e.entity_id.startswith("number.") and "local_temperature_calibration" in (e.unique_id or ""):
+                return e.entity_id
+        return None
+
+    async def _auto_calibrate(self, now: datetime) -> None:
+        room_t = self.room_sensor_temperature
+        if room_t is None or self.status_heating():
+            return
+        for t in self.cfg.get("thermostats", []):
+            if not t.get("auto_calibrate") or t.get("external_sensor"):
+                continue
+            eid = t["entity_id"]
+            last = self._calib_at.get(eid)
+            if last and now - last < timedelta(minutes=30):
+                continue
+            num = self._calibration_entity(eid)
+            st, nst = self.hass.states.get(eid), self.hass.states.get(num) if num else None
+            if not st or not nst:
+                continue
+            try:
+                shown = float(st.attributes.get("current_temperature"))
+                offset = float(nst.state)
+            except (TypeError, ValueError):
+                continue
+            step_ = float(nst.attributes.get("step") or 0.1)
+            lo, hi = float(nst.attributes.get("min", -5)), float(nst.attributes.get("max", 5))
+            wanted = min(hi, max(lo, round((offset + room_t - shown) / step_) * step_))
+            self._calib_at[eid] = now
+            if abs(wanted - offset) >= 0.3:
+                await self.hass.services.async_call("number", "set_value", {"entity_id": num, "value": round(wanted, 1)}, blocking=True)
+                self.manager.store.runtime.setdefault("calibration", {})[eid] = {"offset": round(wanted, 1), "at": now.isoformat()}
+
+    # ---- radiator does not get warm
+    def _check_no_heat(self, now: datetime) -> None:
+        d = self.decision
+        cur = self.current_temperature
+        demand = bool(
+            d and d.control and d.hvac == "heat" and d.temp is not None and cur is not None
+            and d.temp - cur >= 1.0 and d.reason not in ("window", "exercise") and not self._window_raw_open
+            and self.status_heating()
+        )
+        if not demand:
+            self._noheat = None
+            if self.no_heat and cur is not None and d and d.temp is not None and cur >= d.temp - 0.5:
+                self.no_heat = None
+            return
+        if self._noheat is None:
+            self._noheat = {"start": now, "t0": cur, "sent": False}
+            return
+        if cur - self._noheat["t0"] >= 0.3:
+            self._noheat = {"start": now, "t0": cur, "sent": False}
+            self.no_heat = None
+            return
+        minutes = (now - self._noheat["start"]).total_seconds() / 60
+        if minutes >= float(self.settings["no_heat_minutes"]) and not self._noheat["sent"]:
+            self._noheat["sent"] = True
+            self.no_heat = {"since": self._noheat["start"].isoformat(), "minutes": round(minutes), "temp": cur, "target": d.temp}
+            self.manager.async_fire_event("no_heat", self.area_id, minutes=round(minutes), temp=cur, target=d.temp)
+
+    # ---- alerts for notifications
+    def _check_alerts(self, now: datetime) -> None:
+        since = self._raw_open_since
+        limit = float(self.settings["window_long_minutes"])
+        if since and limit > 0 and not self._window_long_sent and now - since >= timedelta(minutes=limit):
+            self._window_long_sent = True
+            self.manager.async_fire_event("window_long", self.area_id, minutes=round((now - since).total_seconds() / 60))
+        for t in self.cfg.get("thermostats", []):
+            eid = t["entity_id"]
+            st = self.hass.states.get(eid)
+            name = st.name if st else eid
+            if st is None or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                first = self._offline_since.setdefault(eid, now)
+                if now - first >= timedelta(hours=1) and eid not in self._offline_sent:
+                    self._offline_sent.add(eid)
+                    self.manager.async_fire_event("offline", self.area_id, entity_id=eid, name=name)
+            else:
+                self._offline_since.pop(eid, None)
+                self._offline_sent.discard(eid)
+            battery = self._battery(eid)
+            if battery is not None and battery <= float(self.settings["battery_low"]):
+                if eid not in self._battery_sent:
+                    self._battery_sent.add(eid)
+                    self.manager.async_fire_event("battery_low", self.area_id, entity_id=eid, name=name, battery=round(battery))
+            elif battery is not None and battery > float(self.settings["battery_low"]) + 5:
+                self._battery_sent.discard(eid)
+
+    def _battery(self, entity_id: str) -> float | None:
+        st = self.hass.states.get(entity_id)
+        if st and st.attributes.get("battery") is not None:
+            try:
+                return float(st.attributes["battery"])
+            except (TypeError, ValueError):
+                pass
+        dev = entity_device_id(self.hass, entity_id)
+        if not dev:
+            return None
+        for e in er.async_entries_for_device(er.async_get(self.hass), dev):
+            if e.entity_id.startswith("sensor.") and (e.device_class or e.original_device_class) == "battery":
+                bst = self.hass.states.get(e.entity_id)
+                try:
+                    return float(bst.state) if bst else None
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    # ---- room sensor -> thermostat (external temperature input)
+    async def _feed_external_temperature(self, now: datetime, force: bool = False) -> None:
+        room_temp = self.room_sensor_temperature
+        ext = self.manager.store.runtime.setdefault("external", {})
+        for t in self.cfg.get("thermostats", []):
+            eid, kind, name = t["entity_id"], t.get("kind"), t.get("z2m_name")
+            last = ext.get(eid)
+            if kind not in BACKUP_KINDS or not name:
+                continue
+            topic = f"{self.settings['z2m_base_topic']}/{name}/set"
+            select = {"sensor": "external"} if kind == "aqara_e1" else {"temperature_sensor_select": "remote_temperature"}
+            internal = {"sensor": "internal"} if kind == "aqara_e1" else {"temperature_sensor_select": "local_temperature"}
+            if not t.get("external_sensor") or room_temp is None:
+                if last and last.get("active"):
+                    # switch the thermostat back to its own sensor
+                    try:
+                        await self._publish(topic, internal)
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.debug("external sensor reset failed: %s", err)
+                    ext[eid] = {"active": False}
+                continue
+            age = (now - dt_util.parse_datetime(last["at"])) if last and last.get("at") else None
+            if (
+                not force and last and last.get("active") and last.get("value") is not None
+                and abs(last["value"] - room_temp) < 0.1 and age is not None and age < timedelta(minutes=10)
+            ):
+                continue
+            payload = {"external_temperature_input": round(room_temp, 1)}
+            if not (last and last.get("active")):
+                payload.update(select)
+            try:
+                await self._publish(topic, payload)
+                ext[eid] = {"active": True, "value": round(room_temp, 1), "at": now.isoformat()}
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("external temperature publish failed: %s", err)
+
+    def _counters(self, now: datetime) -> dict:
+        all_c = self.manager.store.runtime.setdefault("counters", {})
+        c = all_c.get(self.area_id)
+        today = now.date().isoformat()
+        if not c or c.get("date") != today:
+            if c:
+                hist = self.manager.store.runtime.setdefault("history", {}).setdefault(self.area_id, [])
+                hist.append({k: c[k] for k in ("date", "heating", "window")})
+                del hist[:-21]
+            c = {"date": today, "heating": 0, "window": 0}
+            all_c[self.area_id] = c
+        return c
+
+    def last_days(self, days: int = 7) -> list[dict]:
+        """Daily counters of the last ``days`` days including today."""
+        hist = list(self.manager.store.runtime.get("history", {}).get(self.area_id, []))
+        today = self._counters(dt_util.now())
+        return (hist + [today])[-days:]
+
+    def thermostat_heating(self, entity_id: str) -> tuple[bool, bool]:
+        """(heating?, inferred?) for one thermostat.
+
+        Sonoff and Tado report hvac_action. The Aqara E1 does not report a running
+        state via Zigbee2MQTT, so heating is inferred from its own setpoint and
+        measured temperature (with 0.2 °C hysteresis).
+        """
+        st = self.hass.states.get(entity_id)
+        if st is None or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN, "off"):
+            self._inferred.pop(entity_id, None)
+            return False, False
+        action = st.attributes.get("hvac_action")
+        if action is not None:
+            return action in ("heating", "preheating"), False
+        try:
+            target = float(st.attributes.get("temperature"))
+            current = float(st.attributes.get("current_temperature"))
+        except (TypeError, ValueError):
+            return False, True
+        was = self._inferred.get(entity_id, False)
+        now_heating = current < target - (0.0 if was else 0.2)
+        self._inferred[entity_id] = now_heating
+        return now_heating, True
+
+    def status_heating(self) -> bool:
+        return any(self.thermostat_heating(eid)[0] for eid in self.thermostat_ids)
+
+    # ---- heat-up learning
+    @staticmethod
+    def _bucket(t_out: float | None) -> str:
+        if t_out is None:
+            return "mild"
+        return "cold" if t_out < 3 else "mild" if t_out < 10 else "warm"
+
+    def heat_rate(self) -> tuple[float, bool]:
+        """(°C per hour, learned?) for the current outdoor temperature."""
+        rates = self.manager.store.runtime.get("heat_rates", {}).get(self.area_id, {})
+        b = rates.get(self._bucket(self.manager.outdoor_temp))
+        if b and b.get("n", 0) >= 1:
+            return b["rate"], True
+        known = [v["rate"] for v in rates.values() if v.get("n", 0) >= 1]
+        if known:
+            return sum(known) / len(known), True
+        return DEFAULT_HEAT_RATE, False
+
+    def _learn(self, now: datetime) -> None:
+        d = self.decision
+        cur = self.current_temperature
+        wanted = bool(d and d.control and d.hvac == "heat" and d.temp is not None and d.reason != "window")
+        ep = self._episode
+        if ep is None:
+            if wanted and cur is not None and d.temp - cur >= 1.0:
+                self._episode = {"start": now, "t0": cur, "target": d.temp, "out": self.manager.outdoor_temp}
+            return
+        if not wanted or abs(d.temp - ep["target"]) > 0.6 or now - ep["start"] > timedelta(hours=6) or cur is None:
+            self._episode = None
+            return
+        if cur >= ep["target"] - 0.3:
+            minutes = (now - ep["start"]).total_seconds() / 60
+            dt = cur - ep["t0"]
+            self._episode = None
+            if minutes < 15 or dt < 0.5:
+                return
+            rate = min(8.0, max(0.3, dt / (minutes / 60)))
+            rates = self.manager.store.runtime.setdefault("heat_rates", {}).setdefault(self.area_id, {})
+            b = rates.setdefault(self._bucket(ep["out"]), {"rate": rate, "n": 0})
+            b["rate"] = round(rate if b["n"] == 0 else 0.7 * b["rate"] + 0.3 * rate, 2)
+            b["n"] += 1
+            _LOGGER.debug("%s learned heat rate %.2f °C/h", self.area_id, rate)
+
+    # ---- humidity / ventilation
+    @property
+    def co2(self) -> float | None:
+        return self._numeric(self._healthy(self.co2_entities))
+
+    def _analyse_air(self, now: datetime) -> None:
+        t_in, rh_in = self.current_temperature, self.current_humidity
+        co2 = self.co2
+        if t_in is None or (rh_in is None and co2 is None):
+            self.mould = self.advice = None
+            return
+        t_out, rh_out = self.manager.outdoor_temp, self.manager.outdoor_humidity
+        prev_mould = self.mould.level if self.mould else "low"
+        self.mould = mould_risk(t_in, rh_in, t_out, self.settings["insulation"]) if rh_in is not None else None
+        rh_max = float(self.cfg.get("humidity_max") or self.settings["humidity_max"])
+        prev_rec = bool(self.advice and self.advice.recommended)
+        self.advice = ventilation_advice(t_in, rh_in, t_out, rh_out, rh_max, self.mould, co2, float(self.settings["co2_max"]))
+
+        if self.mould is not None and self.mould.level == "high" and prev_mould != "high":
+            self.manager.async_fire_event("mould_risk", self.area_id, surface_rh=self.mould.surface_rh)
+        if self.advice.recommended and not prev_rec and not self._window_raw_open:
+            if not self._last_vent_event or now - self._last_vent_event > timedelta(hours=3):
+                self._last_vent_event = now
+                self.manager.async_fire_event(
+                    "ventilation_recommended", self.area_id,
+                    minutes=self.advice.minutes, humidity=rh_in,
+                )
+        # window open long enough for a shock ventilation?
+        since = self._window_opened_at
+        if since and self.advice is not None:
+            target = self.advice.minutes or 10
+            if (now - since) >= timedelta(minutes=target) and not self._aired_notified:
+                self._aired_notified = True
+                self.manager.async_fire_event("ventilation_done", self.area_id, minutes=target)
+
+    @property
+    def _window_opened_at(self) -> datetime | None:
+        return self._raw_open_since
+
+    def _target_hvac(self, therm: dict, state, decision: Decision) -> str:
+        modes = state.attributes.get("hvac_modes", []) or []
+        if decision.hvac == "off":
+            return "off" if "off" in modes else (modes[0] if modes else "off")
+        if therm.get("kind") == KIND_SONOFF and therm.get("device_backup") and "auto" in modes:
+            return "auto"
+        if "heat" in modes:
+            return "heat"
+        return next((m for m in modes if m != "off"), "heat")
+
+    async def _apply(self, therm: dict, decision: Decision, now: datetime, force: bool = False) -> None:
+        eid = therm["entity_id"]
+        state = self.hass.states.get(eid)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return
+        ts = self.tstates.setdefault(eid, ThermostatState())
+        hvac = self._target_hvac(therm, state, decision)
+        temp = None
+        if therm.get("schedule") and decision.reason in ("schedule", "night"):
+            own = scheduled_state(therm["schedule"], self.cfg.get("night_setback"), now, self.manager.day_remap)
+            decision = Decision(decision.control, decision.hvac, own.temp, decision.reason, own.next_change)
+        if hvac != "off" and decision.temp is not None:
+            lo = float(state.attributes.get("min_temp", 4))
+            hi = float(state.attributes.get("max_temp", 35))
+            step = float(state.attributes.get("target_temp_step") or 0.5)
+            temp = min(hi, max(lo, round((decision.temp + float(therm.get("offset", 0))) / step) * step))
+
+        actual_hvac = state.state
+        actual_temp = state.attributes.get("temperature")
+        matches = actual_hvac == hvac and (temp is None or (actual_temp is not None and abs(float(actual_temp) - temp) < 0.05))
+        same_as_sent = ts.hvac == hvac and ts.temp == temp
+        if matches:
+            ts.hvac, ts.temp = hvac, temp
+            ts.mismatch_since = None
+            return
+        if ts.mismatch_since is None:
+            ts.mismatch_since = now
+        if same_as_sent and not force and ts.sent_at:
+            # Sent before but the device does not report it: resend after a while.
+            if now - ts.sent_at < timedelta(minutes=float(self.settings["resync_minutes"])):
+                return
+
+        is_cloud = therm.get("kind") == KIND_TADO or state.attributes.get("attribution", "").lower().startswith("data provided by tado")
+        min_interval = float(self.settings["cloud_min_interval"]) if is_cloud else 0
+        if min_interval and ts.sent_at and (now - ts.sent_at).total_seconds() < min_interval:
+            if ts.pending_handle is None:
+                wait = min_interval - (now - ts.sent_at).total_seconds() + 1
+
+                @callback
+                def _later(_now) -> None:
+                    ts.pending_handle = None
+                    self.hass.async_create_task(self.async_evaluate())
+
+                ts.pending_handle = async_call_later(self.hass, wait, _later)
+            return
+
+        ts.hvac, ts.temp, ts.sent_at = hvac, temp, now
+        try:
+            if actual_hvac != hvac:
+                await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": hvac})
+            if temp is not None:
+                await self._call("set_temperature", {"entity_id": eid, "temperature": temp})
+            self.last_error = None
+        except Exception as err:  # noqa: BLE001 - keep the room running
+            self.last_error = f"{eid}: {err}"
+            _LOGGER.warning("SmartHeat could not control %s: %s", eid, err)
+
+    async def _call(self, service: str, data: dict) -> None:
+        await self.hass.services.async_call("climate", service, data, blocking=True)
+
+    # ------------------------------------------------------- device schedules
+    def device_schedule_payloads(self) -> list[dict]:
+        cfg = self.cfg
+        out = []
+        for therm in cfg.get("thermostats", []):
+            kind = therm.get("kind")
+            if kind not in BACKUP_KINDS:
+                continue
+            schedule = therm.get("schedule") or self.schedule
+            night = cfg.get("night_setback")
+            if kind == KIND_SONOFF:
+                payload, warnings = to_sonoff_trvzb(schedule, night)
+            else:
+                payload, warnings = to_aqara_e1(schedule, night)
+            out.append({
+                "entity_id": therm["entity_id"],
+                "kind": kind,
+                "enabled": bool(therm.get("device_backup")),
+                "z2m_name": therm.get("z2m_name"),
+                "topic": f"{self.settings['z2m_base_topic']}/{therm.get('z2m_name')}/set",
+                "payload": payload,
+                "warnings": warnings,
+            })
+        return out
+
+    def _has_entity_key(self, entity_id: str, key: str) -> bool:
+        """True if the thermostat's device has an entity whose unique_id contains key."""
+        dev = entity_device_id(self.hass, entity_id)
+        if not dev:
+            return False
+        reg = er.async_get(self.hass)
+        return any(key in (e.unique_id or "") for e in er.async_entries_for_device(reg, dev))
+
+    async def async_push_device_schedules(self, only: str | None = None) -> list[dict]:
+        results = []
+        has_mqtt = self.hass.services.has_service("mqtt", "publish")
+        pushes = self.manager.store.runtime.setdefault("device_push", {})
+        for item in self.device_schedule_payloads():
+            if only and item["entity_id"] != only:
+                continue
+            if not item["enabled"]:
+                continue
+            eid = item["entity_id"]
+            if not item["z2m_name"]:
+                item["result"] = "Der Gerätename aus Zigbee2MQTT fehlt (unter „Erweitert“ eintragen)."
+                pushes[eid] = {"at": dt_util.now().isoformat(), "status": "failed",
+                               "message": item["result"], "warnings": item["warnings"]}
+            elif not has_mqtt:
+                item["result"] = "MQTT ist in Home Assistant nicht eingerichtet."
+                pushes[eid] = {"at": dt_util.now().isoformat(), "status": "failed",
+                               "message": item["result"], "warnings": item["warnings"]}
+            else:
+                await self._publish(item["topic"], item["payload"])
+                if item["kind"] == KIND_SONOFF and not self._has_entity_key(eid, "weekly_schedule_monday"):
+                    # older Zigbee2MQTT: composite format
+                    await self._publish(item["topic"], sonoff_legacy_payload(item["payload"]))
+                item["result"] = "gesendet"
+                pushes[eid] = {"at": dt_util.now().isoformat(), "status": "pending",
+                               "message": "Warte auf Bestätigung vom Thermostat …",
+                               "warnings": item["warnings"]}
+                self.hass.async_create_background_task(
+                    self._verify_push(item), f"smartheat verify {eid}"
+                )
+            results.append(item)
+        self.manager.store.async_delay_save_runtime()
+        self._notify()
+        return results
+
+    async def _publish(self, topic: str, payload: dict) -> None:
+        await self.hass.services.async_call(
+            "mqtt", "publish", {"topic": topic, "payload": json.dumps(payload)}, blocking=True
+        )
+
+    async def _mqtt_subscribe(self, topic: str, cb):
+        """Subscribe to an MQTT topic; returns an unsubscribe callable or None."""
+        try:
+            from homeassistant.components import mqtt  # noqa: PLC0415
+            return await mqtt.async_subscribe(self.hass, topic, cb)
+        except Exception as err:  # noqa: BLE001 - mqtt not available
+            _LOGGER.debug("SmartHeat: cannot subscribe to %s: %s", topic, err)
+            return None
+
+    async def _verify_push(self, item: dict, timeout: float = VERIFY_TIMEOUT, retry: bool = True) -> None:
+        eid, kind, name = item["entity_id"], item["kind"], item["z2m_name"]
+        base = self.settings["z2m_base_topic"]
+        done = asyncio.Event()
+        outcome: dict = {}
+
+        @callback
+        def _on_state(msg) -> None:
+            try:
+                data = json.loads(msg.payload)
+            except (ValueError, TypeError):
+                return
+            if not isinstance(data, dict):
+                return
+            res = payload_confirmed(kind, item["payload"], data)
+            if res is True:
+                outcome.update(status="confirmed", message="Vom Thermostat bestätigt.")
+                done.set()
+            elif res is False:
+                outcome.update(status="failed", message="Das Thermostat meldet einen anderen Zeitplan zurück.")
+
+        @callback
+        def _on_log(msg) -> None:
+            try:
+                data = json.loads(msg.payload)
+            except (ValueError, TypeError):
+                return
+            text = str(data.get("message", "")) if isinstance(data, dict) else ""
+            if data.get("level") == "error" and name in text and "schedule" in text:
+                outcome.update(status="failed", message=f"Zigbee2MQTT meldet einen Fehler: {text}")
+                done.set()
+
+        unsubs = [u for u in (
+            await self._mqtt_subscribe(f"{base}/{name}", _on_state),
+            await self._mqtt_subscribe(f"{base}/bridge/logging", _on_log),
+        ) if u]
+        if not unsubs:
+            outcome.update(status="sent", message="Gesendet. Eine Bestätigung ist ohne MQTT-Integration nicht möglich.")
+        else:
+            try:
+                await asyncio.wait_for(done.wait(), timeout)
+            except TimeoutError:
+                pass
+            finally:
+                for u in unsubs:
+                    u()
+            if not outcome:
+                outcome.update(status="unconfirmed", message=(
+                    "Keine Rückmeldung vom Thermostat. Es schläft eventuell – "
+                    + ("neuer Versuch in 10 Minuten." if retry else "bitte später erneut übertragen.")
+                ))
+        entry = self.manager.store.runtime.setdefault("device_push", {}).get(eid, {})
+        entry.update(outcome, checked=dt_util.now().isoformat())
+        if outcome["status"] == "failed" or (outcome["status"] == "unconfirmed" and not retry):
+            st = self.hass.states.get(eid)
+            self.manager.async_fire_event("push_failed", self.area_id, entity_id=eid,
+                                          name=st.name if st else eid, message=outcome["message"])
+        self.manager.store.runtime["device_push"][eid] = entry
+        self.manager.store.async_delay_save_runtime()
+        self._notify()
+        if outcome["status"] == "unconfirmed" and retry and self.area_id in self.manager.rooms:
+            @callback
+            def _retry(_now) -> None:
+                if self.manager.rooms.get(self.area_id) is self:
+                    self.hass.async_create_task(self._retry_push(eid))
+            self._unsubs.append(async_call_later(self.hass, 600, _retry))
+
+    async def _retry_push(self, eid: str) -> None:
+        for item in self.device_schedule_payloads():
+            if item["entity_id"] == eid and item["enabled"] and item["z2m_name"]:
+                await self._publish(item["topic"], item["payload"])
+                await self._verify_push(item, retry=False)
+
+    def _mismatch_text(self, entity_id: str, st) -> str | None:
+        """Explain if a thermostat has not taken over the desired value for 10+ minutes."""
+        ts = self.tstates.get(entity_id)
+        if not ts or not ts.mismatch_since or st is None:
+            return None
+        if dt_util.now() - ts.mismatch_since < timedelta(minutes=10):
+            return None
+        if st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return "Thermostat ist nicht erreichbar."
+        if ts.hvac == "off" and st.state != "off":
+            return "Thermostat sollte aus sein, ist aber an."
+        if ts.hvac != "off" and st.state == "off":
+            return "Thermostat sollte heizen, ist aber ausgeschaltet."
+        dev = st.attributes.get("temperature")
+        if ts.temp is not None and dev is not None:
+            return f"Thermostat steht auf {float(dev):.1f} °C statt {ts.temp:.1f} °C.".replace(".", ",")
+        return None
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> dict:
+        d = self.decision
+        ov = self.override
+        therms = []
+        for t in self.cfg.get("thermostats", []):
+            st = self.hass.states.get(t["entity_id"])
+            push = self.manager.store.runtime.get("device_push", {}).get(t["entity_id"])
+            therms.append({
+                **{k: t.get(k) for k in ("entity_id", "kind", "z2m_name", "device_backup")},
+                "name": st.name if st else t["entity_id"],
+                "available": bool(st and st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)),
+                "hvac": st.state if st else None,
+                "target": st.attributes.get("temperature") if st else None,
+                "current": st.attributes.get("current_temperature") if st else None,
+                "action": st.attributes.get("hvac_action") if st else None,
+                "heating": self.thermostat_heating(t["entity_id"])[0],
+                "heating_inferred": self.thermostat_heating(t["entity_id"])[1],
+                "mismatch": self._mismatch_text(t["entity_id"], st),
+                "external": self.manager.store.runtime.get("external", {}).get(t["entity_id"]),
+                "battery": self._battery(t["entity_id"]),
+                "device_push": push,
+            })
+        return {
+            "area_id": self.area_id,
+            "enabled": self.cfg.get("enabled", True),
+            "mode": self.cfg.get("mode", "auto"),
+            "current_temperature": self.current_temperature,
+            "current_humidity": self.current_humidity,
+            "target": d.temp if d and d.hvac != "off" else None,
+            "hvac": d.hvac if d else None,
+            "reason": d.reason if d else None,
+            "until": d.until.isoformat() if d and d.until else None,
+            "next_temp": self.scheduled.next_temp if self.scheduled else None,
+            "window_open": self.window_open,
+            "window_raw_open": self._window_raw_open,
+            "window_open_since": self.window_open_since.isoformat() if self.window_open_since else None,
+            "window_entities": self.window_entities,
+            "temperature_entities": self.temp_entities,
+            "humidity_entities": self.humidity_entities,
+            "override": ov,
+            "thermostats": therms,
+            "heating": any(t["heating"] for t in therms),
+            "error": self.last_error,
+            "boost": d.boost if d else 0,
+            "preheat_minutes": d.preheat_minutes if d else None,
+            "heat_rate": self.heat_rate()[0],
+            "heat_rate_learned": self.heat_rate()[1],
+            "humidity_word": comfort_word(self.current_humidity),
+            "humidity_max": float(self.cfg.get("humidity_max") or self.settings["humidity_max"]),
+            "absolute_humidity": (
+                round(absolute_humidity(self.current_temperature, self.current_humidity), 1)
+                if self.current_temperature is not None and self.current_humidity is not None else None
+            ),
+            "mould": (
+                None if self.mould is None else {"level": self.mould.level, "surface_temp": self.mould.surface_temp,
+                 "surface_rh": self.mould.surface_rh, "dew_point": self.mould.dew_point}
+                if self.mould else None
+            ),
+            "ventilation": (
+                {"recommended": self.advice.recommended, "level": self.advice.level,
+                 "reason": self.advice.reason, "minutes": self.advice.minutes}
+                if self.advice else None
+            ),
+            "window_raw_open_since": self._raw_open_since.isoformat() if self._raw_open_since else None,
+            "window_by_drop": self.drop_active(),
+            "health": [i.as_dict() for i in self.health.values()],
+            "no_heat": self.no_heat,
+            "co2": self.co2,
+            "co2_entities": self.co2_entities,
+            "pv_ac": self.manager.pv.ac_active(self.area_id),
+            "profile": self.manager.active_profile(),
+            "drop_until": self._drop_until.isoformat() if self.drop_active() else None,
+            "today": {k: v for k, v in self._counters(dt_util.now()).items() if k != "date"},
+        }
+
+    @callback
+    def _notify(self) -> None:
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE, self.area_id)

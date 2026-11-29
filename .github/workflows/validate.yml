@@ -16,6 +16,8 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Eigene Lizenz (alle Rechte vorbehalten) – nur für die Aufnahme in den HACS-Standard-Store relevant
+          ignore: "license brands description topics"
   tests:
     runs-on: ubuntu-latest
     steps:

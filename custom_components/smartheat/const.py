@@ -122,6 +122,11 @@ DEFAULT_SETTINGS = {
     "profiles": ["Normal"],
     "active_profile": "Normal",
     "profile_entity": "",          # input_select whose option names the profile
+    # weather outlook
+    "rain_warning": True,          # open window while it rains/snows -> push
+    "season_hint": True,           # suggest switching the heating season helper
+    "season_start_below": 12,      # °C mean of the next 3 days
+    "season_stop_above": 16,
     # sunny rooms
     "sun_enabled": False,
     "sun_reduce": 0.5,

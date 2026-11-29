@@ -17,6 +17,11 @@ dazu Klimaanlagen als Zusatzheizung mit Sonnenstrom, einen Heizstab und die Ausw
 - Heizzeiten als Backup auf Sonoff/Aqara (mit Bestätigung), Ventilschutz außerhalb der Heizsaison
 - Raumsensor-Temperatur ans Thermostat senden oder Thermostat automatisch kalibrieren
 
+**Wetter**
+- Warnung „Fenster offen – es regnet/schneit“ (auch außerhalb der Heizsaison)
+- Vorschlag, die Heizsaison ein- oder auszuschalten (Vorhersage der nächsten 3 Tage, Frost)
+- Ölverbrauch der nächsten Tage laut Wettervorhersage; Reichweite rechnet mit der Vorhersage
+
 **Raumklima & Überwachung**
 - Lüftungsempfehlung (Feuchte innen/außen, CO₂), Schimmelrisiko (DIN 4108-2)
 - Sensor-Check (erreichbar, Lebenszeichen je Gerät, plausibel, Batterie), Fallback auf Thermostat-Temperatur
@@ -29,7 +34,7 @@ dazu Klimaanlagen als Zusatzheizung mit Sonnenstrom, einen Heizstab und die Ausw
 - Statistiken je Raum und Haus
 
 **Bedienung**
-- Panel komplett auf Deutsch, Dashboard-Karte `custom:smartheat-room-card`
+- Panel komplett auf Deutsch, Einstellungen in Tabs mit Suche, Dashboard-Karte `custom:smartheat-room-card`
 - Benachrichtigungen an Gruppen/Handys – nur an Personen zu Hause, Abwesende bekommen sie bei Ankunft, wenn noch aktuell
 - Wochenbericht, Sprachsteuerung über Assist (Deutsch), Heizplan-Vorschläge aus euren Heimkehrzeiten
 - Sicherung (Export/Import)

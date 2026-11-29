@@ -40,6 +40,8 @@ EVENT_KINDS = {
     "oil_refill": timedelta(hours=12),
     "hot_water_low": timedelta(hours=6),
     "legionella_due": timedelta(days=3),
+    "rain_window": timedelta(minutes=30),
+    "season_hint": timedelta(days=2),
 }
 EVENT_LABELS = {
     "window_long": "Fenster zu lange offen",
@@ -60,6 +62,8 @@ EVENT_LABELS = {
     "oil_refill": "Tank befüllt",
     "hot_water_low": "Warmwasser wird knapp",
     "legionella_due": "Legionellenschutz überfällig",
+    "rain_window": "Fenster offen und es regnet",
+    "season_hint": "Heizsaison umschalten?",
 }
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
 # Delivered to everybody, also when away (they concern the absent people themselves)
@@ -68,7 +72,7 @@ ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill"}
 NO_QUEUE = {"valve_exercise"}
 # Everything else goes to people at home; others get it on arrival if still unresolved.
 # Special: "window_long" goes to everybody if nobody is home.
-DEFAULT_EVENTS = ["window_long", "ventilation_recommended", "ventilation_done", "mould_risk", "battery_low", "offline",
+DEFAULT_EVENTS = ["window_long", "rain_window", "ventilation_recommended", "ventilation_done", "mould_risk", "battery_low", "offline",
                   "push_failed", "sensor_problem", "no_heat"]
 
 
@@ -122,6 +126,18 @@ class Notifier:
             return "Heizöl wird knapp", f"Noch etwa {data.get('litres')} Liter im Tank{reach}. Zeit zum Bestellen."
         if kind == "hot_water_low":
             return "Warmwasser wird knapp", f"Oben im Speicher sind nur noch {_fmt(data.get('temp', 0))} °C – Duschen und Baden reicht eventuell nicht mehr lange."
+        if kind == "rain_window":
+            what = "schneit" if data.get("snow") else "regnet"
+            return f"{room}: Fenster offen – es {what}", f"Draußen {what} es und im Raum {room} ist ein Fenster offen. Bitte schließen."
+        if kind == "season_hint":
+            if data.get("advice") == "start":
+                frost = f", nachts bis {_fmt(data['low'])} °C" if data.get("low") is not None and data["low"] <= 0 else ""
+                return "Heizsaison einschalten?", (
+                    f"Die nächsten Tage werden im Schnitt nur {_fmt(data.get('mean', 0))} °C{frost}. "
+                    "Die Heizsaison ist noch aus – soll ich wieder heizen? Schalte dazu den Heizsaison-Schalter ein.")
+            return "Heizsaison beenden?", (
+                f"Die nächsten Tage werden im Schnitt {_fmt(data.get('mean', 0))} °C warm. "
+                "Wenn du den Heizsaison-Schalter ausschaltest, bleiben die Heizkörper zu und die Ventile werden monatlich bewegt.")
         if kind == "legionella_due":
             return "Legionellenschutz überfällig", (
                 f"Der Speicher war seit {data.get('days')} Tagen nicht mehr auf 60 °C. "
@@ -247,7 +263,7 @@ class Notifier:
             home = self.is_home(person) is not False
         if kind in ALWAYS_SEND:
             return "send"
-        if kind == "window_long":
+        if kind in ("window_long", "rain_window"):
             if home or nobody_home:
                 return "send"      # open window while nobody is home: tell everybody
             return "queue"

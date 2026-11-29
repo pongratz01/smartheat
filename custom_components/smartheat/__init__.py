@@ -25,6 +25,7 @@ from .const import (
 )
 from .house_energy import EnergyTracker, PvController, StorageMonitor
 from .notify import Notifier
+from .outlook import WET, aggregate_hourly, daily_outlook, season_advice
 from .presence import ReturnEstimate, Track, distance_km, estimate_return
 from .room import RoomController
 from .store import SmartHeatStore
@@ -54,6 +55,8 @@ class SmartHeatManager:
         self.storage = StorageMonitor(hass, self)
         self._forecast_at: datetime | None = None
         self.sunny_hours: set[int] = set()
+        self.daily_forecast: list[dict] = []
+        self.outlook: list[dict] = []
         self.presence = "home"                  # home | away | returning
         self._away_since: datetime | None = None
         self._tracks: dict[str, Track] = {}
@@ -257,34 +260,93 @@ class SmartHeatManager:
         return s.get("active_profile") if s.get("active_profile") in profiles else profiles[0]
 
     # ------------------------------------------------------------- weather forecast
+    async def _forecast(self, weather: str, kind: str) -> list[dict]:
+        try:
+            resp = await self.hass.services.async_call(
+                "weather", "get_forecasts", {"entity_id": weather, "type": kind},
+                blocking=True, return_response=True,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("SmartHeat: keine Wettervorhersage (%s) von %s: %s", kind, weather, err)
+            return []
+        return list((resp or {}).get(weather, {}).get("forecast", []) or [])
+
     async def async_update_forecast(self, now: datetime) -> None:
-        if not self.store.settings.get("sun_enabled"):
-            self.sunny_hours = set()
-            return
         if self._forecast_at and now - self._forecast_at < timedelta(minutes=60):
             return
         self._forecast_at = now
         weather = self.weather_entity()
         if not weather:
+            self.sunny_hours, self.daily_forecast = set(), []
+            self.update_outlook(now)
             return
-        try:
-            resp = await self.hass.services.async_call(
-                "weather", "get_forecasts", {"entity_id": weather, "type": "hourly"},
-                blocking=True, return_response=True,
-            )
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("SmartHeat: keine Wettervorhersage von %s: %s", weather, err)
-            return
+        hourly = await self._forecast(weather, "hourly")
+        daily = await self._forecast(weather, "daily")
+        local = lambda d: dt_util.as_local(d) if d.tzinfo else d  # noqa: E731
+        self.daily_forecast = daily or aggregate_hourly(hourly, local)
         sunny = set()
-        for f in (resp or {}).get(weather, {}).get("forecast", []):
-            t = dt_util.parse_datetime(str(f.get("datetime", "")))
-            if not t or dt_util.as_local(t).date() != now.date():
-                continue
-            cloud = f.get("cloud_coverage")
-            cond = f.get("condition")
-            if (cloud is not None and cloud <= 40) or cond in ("sunny", "clear", "partlycloudy"):
-                sunny.add(dt_util.as_local(t).hour)
+        if self.store.settings.get("sun_enabled"):
+            for f in hourly:
+                t = dt_util.parse_datetime(str(f.get("datetime", "")))
+                if not t or dt_util.as_local(t).date() != now.date():
+                    continue
+                cloud = f.get("cloud_coverage")
+                cond = f.get("condition")
+                if (cloud is not None and cloud <= 40) or cond in ("sunny", "clear", "partlycloudy"):
+                    sunny.add(dt_util.as_local(t).hour)
         self.sunny_hours = sunny
+        self.update_outlook(now)
+
+    def update_outlook(self, now: datetime) -> None:
+        """Oil forecast for the next days + heating season hint."""
+        from .energy import litres_per_hdd  # noqa: PLC0415
+        s = self.store.settings
+        local = lambda d: dt_util.as_local(d) if d.tzinfo else d  # noqa: E731
+        lph = litres_per_hdd(self.energy.data.get("days", {})) if s.get("oil_entities") else None
+        self.outlook = daily_outlook(self.daily_forecast, float(s["hdd_base"]), lph, now.date(), local)
+        self._check_season_hint()
+
+    def season_advice(self) -> str | None:
+        s = self.store.settings
+        if not s.get("season_hint") or not s.get("season_entity") or self.hass.states.get(s["season_entity"]) is None:
+            return None
+        return season_advice(self.season_active(), self.outlook, self.outdoor_avg,
+                             float(s["season_start_below"]), float(s["season_stop_above"]))
+
+    def _check_season_hint(self) -> None:
+        advice = self.season_advice()
+        rt = self.store.runtime
+        if advice is None:
+            rt.pop("season_hint", None)
+            return
+        if rt.get("season_hint") == advice:
+            return
+        rt["season_hint"] = advice
+        nxt = self.outlook[:3]
+        lows = [d["low"] for d in nxt if d["low"] is not None]
+        self.async_fire_event("season_hint", None, advice=advice,
+                              mean=round(sum(d["mean"] for d in nxt) / len(nxt), 1),
+                              low=min(lows) if lows else None)
+
+    def raining(self) -> bool:
+        weather = self.weather_entity()
+        st = self.hass.states.get(weather) if weather else None
+        return bool(st and st.state in WET)
+
+    def _check_rain(self) -> None:
+        warned: list = self.store.runtime.setdefault("rain_warned", [])
+        if not self.store.settings.get("rain_warning"):
+            warned.clear()
+            return
+        wet = self.raining()
+        for area_id, room in list(self.rooms.items()):
+            is_open = room._window_raw_open
+            if wet and is_open and area_id not in warned:
+                warned.append(area_id)
+                st = self.hass.states.get(self.weather_entity())
+                self.async_fire_event("rain_window", area_id, snow=bool(st and st.state.startswith("snowy")))
+            elif area_id in warned and not (wet and is_open):
+                warned.remove(area_id)
 
     def sunny_now(self, now: datetime) -> bool:
         """Sunny day and we are in the sunny part of it (10–16 h, at least 3 sunny hours)."""
@@ -334,7 +396,14 @@ class SmartHeatManager:
         problems = sum(len(r.health) for r in self.rooms.values())
         head = f"Letzte 7 Tage: {total // 60} h {total % 60:02d} min Heizzeit im ganzen Haus."
         tail = f" {problems} Sensor-Problem(e) offen – Details im Heizungs-Panel." if problems else " Alle Sensoren arbeiten."
-        return head + "\n" + "\n".join(lines) + "\n" + tail.strip()
+        energy = []
+        if self.store.settings.get("oil_entities"):
+            st = self.energy.status()
+            week = sum(d.get("oil", 0.0) for k, d in sorted(self.energy.data.get("days", {}).items())[-7:])
+            energy.append(f"Heizöl: {round(week)} l in 7 Tagen, noch {round(st['level'] or 0)} l im Tank.")
+            if st.get("forecast_litres") is not None:
+                energy.append(f"Laut Wettervorhersage kommende {st['forecast_days']} Tage etwa {round(st['forecast_litres'])} l.")
+        return head + "\n" + "\n".join(lines) + "\n" + "".join(e + "\n" for e in energy) + tail.strip()
 
     def _check_weekly_report(self, now: datetime) -> None:
         s = self.store.settings
@@ -477,6 +546,10 @@ class SmartHeatManager:
             "profile": self.active_profile(),
             "profiles": self.store.settings.get("profiles") or ["Normal"],
             "sunny_today": sorted(self.sunny_hours),
+            "outlook": self.outlook,
+            "season_advice": self.season_advice(),
+            "raining": self.raining(),
+            "rain_rooms": list(self.store.runtime.get("rain_warned", [])),
             "floors": self.floors(),
             "slow_rooms": self.slow_rooms(),
             "energy": self.energy.status(),
@@ -542,6 +615,7 @@ class SmartHeatManager:
                          sum(1 for c in self.pv.state.on if c.startswith("ac:")))
         for room in list(self.rooms.values()):
             await room.async_tick()
+        self._check_rain()
         self._check_weekly_report(now)
         await self.notifier.async_flush()
         async_dispatcher_send(self.hass, SIGNAL_HOUSE)
@@ -591,7 +665,7 @@ class SmartHeatManager:
         self.hass.async_create_task(self.notifier.async_handle(kind, area_id, data))
         if kind == "window_closed":
             self.hass.async_create_task(
-                self.notifier.async_clear(["window_long", "ventilation_done", "ventilation_recommended"], area_id)
+                self.notifier.async_clear(["window_long", "ventilation_done", "ventilation_recommended", "rain_window"], area_id)
             )
 
     def notification_resolved(self, kind: str, area_id: str | None, data: dict) -> bool:
@@ -629,6 +703,10 @@ class SmartHeatManager:
             return not self.storage.data.get("low_warned")
         if kind == "legionella_due":
             return not self.storage.legionella_due()
+        if kind == "rain_window":
+            return not (room._window_raw_open and self.raining())
+        if kind == "season_hint":
+            return self.season_advice() != data.get("advice")
         return False
 
     async def _on_person(self, _event) -> None:

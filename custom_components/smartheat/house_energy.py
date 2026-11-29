@@ -114,8 +114,11 @@ class EnergyTracker:
         season_start = today.replace(month=7, day=1) if today.month >= 7 else today.replace(year=today.year - 1, month=7, day=1)
         season_keys = [k for k in days if k >= season_start.isoformat()]
         oil = lambda keys: round(sum(days.get(k, {}).get("oil", 0.0) for k in keys), 1)  # noqa: E731
-        reach = reach_days(level, days)
+        outlook = getattr(self.manager, "outlook", []) or []
+        fc_hdd = sum(d["hdd"] for d in outlook) / len(outlook) if len(outlook) >= 3 else None
+        reach = reach_days(level, days, fc_hdd)
         lph = litres_per_hdd(days)
+        fc_litres = round(sum(d["litres"] for d in outlook), 1) if outlook and lph else None
         return {
             "configured": bool(s.get("oil_entities")),
             "level": level,
@@ -128,6 +131,9 @@ class EnergyTracker:
             "season_cost": round(oil(season_keys) * price, 2),
             "season_kwh": round(oil(season_keys) * KWH_PER_LITRE),
             "litres_per_hdd": round(lph, 2) if lph else None,
+            "forecast_litres": fc_litres,
+            "forecast_days": len(outlook),
+            "forecast_cost": round(fc_litres * price, 2) if fc_litres is not None else None,
             "pv_kwh_month": round(sum(days[k].get("pv_wh", 0.0) for k in month_keys) / 1000, 1),
             "pv_saved_litres_month": round(sum(days[k].get("pv_wh", 0.0) for k in month_keys) / 1000 / KWH_PER_LITRE / 0.85, 1),
             "refills": self.data.get("refills", [])[-5:],

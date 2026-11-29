@@ -6,6 +6,8 @@ const KIND_LABEL = { sonoff_trvzb: "Sonoff TRVZB", aqara_e1: "Aqara E1", tado: "
 const DEFAULT_DAY = [{ start: "00:00", temp: 17 }, { start: "06:00", temp: 21 }, { start: "22:00", temp: 17 }];
 const DEFAULT_SCHEDULE = () => Object.fromEntries(DAYS.map((d) => [d, DEFAULT_DAY.map((p) => ({ ...p }))]));
 const ICON = {
+  rain: '<path d="M6 14a4 4 0 0 1 .6-7.95A5.5 5.5 0 0 1 17.4 7 3.5 3.5 0 0 1 17.5 14H6zm1 2.5-1 3m5-3-1 3m5-3-1 3" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/>',
+  search: '<path d="M10.5 4a6.5 6.5 0 0 1 5.2 10.4l4.4 4.4-1.4 1.4-4.4-4.4A6.5 6.5 0 1 1 10.5 4zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z"/>',
   flame: '<path d="M12 2c1 3.5-1.5 5.5-1.5 8a2.5 2.5 0 0 0 5 0c0-1-.3-2-.8-2.8C17.6 9 19 11.6 19 14.5A7 7 0 0 1 5 14.5C5 9.5 10 7 12 2z"/>',
   drop: '<path d="M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/>',
   window: '<path d="M4 3h16v18H4zM12 3v18M4 12h16" fill="none" stroke="currentColor" stroke-width="1.8"/>',
@@ -31,6 +33,11 @@ const ICON = {
   bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
   leaf: '<path d="M5 19c0-8 5-13 15-14-1 10-6 15-14 15M5 19l7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
 };
+const SETTINGS_TABS = [
+  ["general", "Allgemein", "home"], ["rooms", "Räume", "split"], ["times", "Heizzeiten & Saison", "clock"],
+  ["presence", "Anwesenheit & Urlaub", "person"], ["notify", "Benachrichtigungen", "bell"], ["sensors", "Sensor-Check", "alert"],
+  ["cabinet", "Heizöl & Speicher", "drop"], ["pv", "Sonnenstrom", "sun"], ["more", "Sprache & Sicherung", "menu"],
+];
 const icon = (name, size = 18) => `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true">${ICON[name] || ""}</svg>`;
 
 const pm = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
@@ -157,6 +164,14 @@ button { font:inherit; color:inherit; }
 .btn.ghost { background:none; color:var(--accent); border:1px solid var(--line); font-weight:500; }
 .btn.ghost:hover { border-color:var(--accent); }
 .btn.danger { background:var(--bad); color:#fff; }
+.stabs { display:flex; flex-direction:column; gap:10px; position:sticky; top:0; z-index:2; background:var(--bg, var(--primary-background-color)); padding:6px 0 10px; }
+.stabs .tabs button { display:inline-flex; align-items:center; gap:6px; }
+@media (max-width: 700px) { .stabs .tabs { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; padding-bottom:2px; } .stabs .tabs::-webkit-scrollbar { display:none; } .ssearch { max-width:none; } }
+.ssearch { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:999px; padding:6px 14px; background:var(--card); color:var(--ink2); max-width:360px; }
+.ssearch input { border:0; outline:0; background:transparent; flex:1; font:inherit; color:var(--ink); padding:2px 0; }
+.outlook { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:8px; }
+.outlook > div { background:var(--card2); border-radius:12px; padding:10px 12px; }
+.outlook .k { font-size:12px; color:var(--ink2); } .outlook .v { font-size:20px; font-weight:500; margin:2px 0; } .outlook .sub { font-size:12px; }
 .tabs { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0 16px; }
 .tabs button { border:1px solid var(--line); background:var(--card); padding:8px 16px; border-radius:999px; cursor:pointer; color:var(--ink2); white-space:nowrap; }
 .tabs button.on { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
@@ -324,6 +339,7 @@ class SmartHeatPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this.st = { view: "home", tab: "plan", day: DAYS[todayIdx()], planFor: "room", snap: 15, range: "7d" };
+    try { this.st.stab = localStorage.getItem("smartheat-stab") || "general"; } catch (e) { this.st.stab = "general"; }
     this.config = null; this.status = { rooms: {}, house: {} }; this.candidates = []; this.draft = null; this.dirty = false;
     this.devEnts = {}; this.charts = {};
   }
@@ -473,8 +489,10 @@ class SmartHeatPanel extends HTMLElement {
   }
 
   _bind(root) {
+    const stabs = root.querySelector(".stabs .tabs"); const onTab = stabs && stabs.querySelector("button.on");
+    if (onTab && stabs.scrollWidth > stabs.clientWidth) stabs.scrollLeft = onTab.offsetLeft - stabs.offsetLeft - (stabs.clientWidth - onTab.clientWidth) / 2;
     root.querySelectorAll("[data-act]").forEach((el) => {
-      const ev = el.tagName === "INPUT" || el.tagName === "SELECT" ? "change" : "click";
+      const ev = el.dataset.act === "sq" ? "input" : el.tagName === "INPUT" || el.tagName === "SELECT" ? "change" : "click";
       el.addEventListener(ev, (e) => { e.stopPropagation(); this._action(el.dataset.act, el, e); });
     });
     root.querySelectorAll("[data-drag]").forEach((el) => el.addEventListener("pointerdown", (e) => this._dragStart(e, el)));
@@ -567,12 +585,17 @@ class SmartHeatPanel extends HTMLElement {
     if (h.energy && h.energy.level != null && h.energy.reach_days != null && h.energy.reach_days <= this.config.settings.oil_warn_days) notes.push(["warn", "drop", "Heizöl wird knapp", `Noch etwa ${Math.round(h.energy.level)} l – reicht bei diesem Wetter ~${h.energy.reach_days} Tage.`, null]);
     if (h.storage && h.storage.configured && h.storage.hot_water_low) notes.push(["warn", "drop", "Warmwasser wird knapp", `Oben im Speicher nur noch ${deg(h.storage.top)}.`, null]);
     if (h.storage && h.storage.configured && h.storage.legionella_due && this.config.settings.legionella_enabled && this.config.settings.storage_type === "dhw" && h.storage.last_hot) notes.push(["blue", "sun", "Legionellenschutz steht an", "Der Speicher soll diese Woche einmal auf 60 °C – SmartHeat nutzt dafür den nächsten Sonnenstrom.", null]);
+    for (const id of h.rain_rooms || []) notes.push(["warn", "rain", `${this.area(id).name}: Fenster offen – es regnet`, "Bitte das Fenster schließen.", id]);
+    if (h.season_advice === "start") notes.push(["warn", "flame", "Heizsaison einschalten?", "Die nächsten Tage werden kalt, die Heizsaison ist aber noch aus.", null, "seasonon"]);
+    if (h.season_advice === "stop") notes.push(["sage", "sun", "Heizsaison beenden?", "Die nächsten Tage werden warm – die Heizung wird wohl nicht mehr gebraucht.", null, "seasonoff"]);
     if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
     if (h.summer_active) notes.push(["sage", "sun", "Sommerpause aktiv", `Draußen im Schnitt ${deg(h.outdoor_avg)} – die Heizung bleibt aus.`, null]);
     if (!notes.length) return "";
     return `<div class="notes">${notes.map(([cls, ic, t, d, id, btn]) => `<div class="note n-${cls}" ${id ? `data-act="open" data-room="${esc(id)}" data-tab="${ic === "window" || t.includes("Schimmel") ? "climate" : t.includes("übernimmt") || t.includes("Batterie") || t.includes("erreichbar") || t.includes("übertragen") || t.includes("prüfen") ? "setup" : "plan"}"` : ""}>
       <span class="ico">${icon(ic)}</span><div style="flex:1"><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>
-      ${btn === "suggest" ? `<button class="btn ghost" data-act="nav" data-view="settings">Ansehen</button>` : ""}
+      ${btn === "suggest" ? `<button class="btn ghost" data-act="nav" data-view="settings" data-stab="times">Ansehen</button>` : ""}
+      ${btn === "seasonon" && this.isAdmin ? `<button class="btn" data-act="seasonon">Einschalten</button>` : ""}
+      ${btn === "seasonoff" && this.isAdmin ? `<button class="btn ghost" data-act="seasonoff">Ausschalten</button>` : ""}
       ${btn === "vacend" && this.isAdmin ? `<button class="btn ghost" data-act="vacend">Urlaub beenden</button>` : ""}
       ${btn === "vachelper" && this.isAdmin ? `<button class="btn ghost" data-act="vachelperoff">Urlaub beenden</button>` : ""}</div>`).join("")}</div>`;
   }
@@ -1031,9 +1054,11 @@ class SmartHeatPanel extends HTMLElement {
     const sw = (k, label, help) => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] ? "checked" : ""}><span></span></label>`;
     const sensors = (dc) => Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.") && this.hass.states[e].attributes.device_class === dc).sort();
     const h = this.status.house || {};
-    return `<div class="stack">
-      ${this._roomsSettings()}
-      <div class="card"><span class="h2">Allgemein</span><div class="rows" style="margin-top:12px">
+    const tabs = SETTINGS_TABS;
+    const q = (this.st.sq || "").trim().toLowerCase();
+    const cur = tabs.some((t) => t[0] === this.st.stab) ? this.st.stab : "general";
+    const parts = {
+      general: () => `<div class="card"><span class="h2">Allgemein</span><div class="rows" style="margin-top:12px">
         ${n("frost_temp", "Frostschutz", "Diese Temperatur wird nie unterschritten, auch wenn ein Raum aus ist", "°C", 'step="0.5" min="5" max="12"')}
         ${n("boost_temp", "Boost-Temperatur", "Für den Boost-Knopf: schnell warm, danach zurück zum Plan", "°C", 'step="0.5" min="18" max="30"')}
         ${n("boost_minutes", "Boost-Dauer", "", "Minuten", 'step="5" min="5" max="240"')}
@@ -1045,6 +1070,7 @@ class SmartHeatPanel extends HTMLElement {
         ${s.manual_override === "duration" ? n("manual_override_minutes", "Dauer", "", "Minuten", 'min="15" step="15"') : ""}
         ${n("window_open_delay", "Fenster offen: Pause nach", "Gilt für alle Räume, die nichts anderes eingestellt haben", "Minuten", 'step="0.5" min="0"')}
         ${n("window_close_delay", "Fenster zu: wieder heizen nach", "", "Minuten", 'step="0.5" min="0"')}
+        ${sw("rain_warning", "Warnen, wenn es bei offenem Fenster regnet", "Mit dem Wetterdienst: Nachricht „Fenster offen – es regnet“ (auch außerhalb der Heizsaison). Unter Benachrichtigungen das Ereignis auswählen.")}
       </div></div>
 
       <div class="card"><span class="h2">Außentemperatur</span>
@@ -1062,35 +1088,80 @@ class SmartHeatPanel extends HTMLElement {
           ${sw("cold_boost_enabled", "Ausgleich bei Kälte", "Bei Frost wirken Wände kühler – dann etwas wärmer heizen")}
           ${s.cold_boost_enabled ? `${n("cold_boost_below", "Wenn es draußen kälter ist als", "", "°C", 'step="1" min="-25" max="10"')}${n("cold_boost_delta", "dann wärmer um", "", "°C", 'step="0.5" min="0.5" max="3"')}` : ""}
         </div></div>
-
-      ${this._profileSettings()}
-      ${this._energySettings()}
-      ${this._suggestionSettings()}
-      ${this._seasonSettings()}
-      ${this._presenceSettings()}
-      ${this._vacationSettings()}
-      ${this._notifySettings()}
-      <div class="card"><span class="h2">Raumklima</span><div class="rows" style="margin-top:12px">
+<div class="card"><span class="h2">Raumklima</span><div class="rows" style="margin-top:12px">
         ${n("humidity_max", "Lüften empfehlen ab", "Kann je Raum unter „Raumklima“ angepasst werden", "% Luftfeuchtigkeit", 'min="40" max="85"')}
         <span class="lbl">Wie gut ist das Haus gedämmt?<small>Für die Schimmelwarnung: bei schlechter Dämmung werden Außenwände kälter</small></span>
         <select data-act="gset" data-k="insulation">
           <option value="old" ${s.insulation === "old" ? "selected" : ""}>wenig (Altbau, einfache Fenster)</option>
           <option value="standard" ${s.insulation === "standard" ? "selected" : ""}>normal</option>
           <option value="insulated" ${s.insulation === "insulated" ? "selected" : ""}>gut (Neubau, gedämmt)</option></select>
-      </div></div>
-
-      ${this._healthSettings()}
-      ${this._assistBackupSettings()}
-      <div class="card"><details><summary>Für Fortgeschrittene</summary><div class="rows">
+      </div></div>`,
+      rooms: () => this._roomsSettings(),
+      times: () => `${this._profileSettings()}${this._seasonSettings()}${this._suggestionSettings()}`,
+      presence: () => `${this._presenceSettings()}${this._vacationSettings()}`,
+      notify: () => this._notifySettings(),
+      sensors: () => this._healthSettings(),
+      cabinet: () => this._energySettings("cabinet"),
+      pv: () => this._energySettings("pv"),
+      more: () => `${this._assistBackupSettings()}<div class="card"><details><summary>Für Fortgeschrittene</summary><div class="rows">
         <span class="lbl">Zigbee2MQTT Basis-Topic<small>Standard: zigbee2mqtt</small></span><input type="text" data-act="gset" data-k="z2m_base_topic" value="${esc(s.z2m_base_topic)}">
         ${n("cloud_min_interval", "Mindestabstand für Tado-Befehle", "Schont das tägliche Tado-Limit", "Sekunden", 'min="0" step="30"')}
         ${n("resync_minutes", "Erneut senden, falls nicht übernommen", "", "Minuten", 'min="5"')}
         ${n("drop_detect_delta", "Temperatursturz: mindestens", "Für die Fenstererkennung ohne Sensor", "°C", 'step="0.1" min="0.3" max="5"')}
         ${n("drop_detect_minutes", "… innerhalb von", "", "Minuten", 'min="1" max="30"')}
         ${n("drop_pause_minutes", "Pause danach", "", "Minuten", 'min="5" max="60" step="5"')}
-      </div></details></div>
+      </div></details></div>`,
+    };
+    let body;
+    if (q) {
+      // search across all tabs: show every card that mentions the words
+      const words = q.split(/\s+/);
+      const hits = [];
+      for (const [k, label] of tabs) {
+        const tmp = document.createElement("div"); tmp.innerHTML = parts[k]();
+        for (const card of tmp.querySelectorAll(":scope > .card")) {
+          // only what is visible counts – not the entries of closed drop-down lists (checked on a copy)
+          const probe = card.cloneNode(true);
+          probe.querySelectorAll("select").forEach((sel) => {
+            const chosen = sel.querySelector("option[selected]") || sel.querySelector("option");
+            sel.querySelectorAll("option").forEach((o) => { if (o !== chosen) o.remove(); });
+          });
+          const txt = (el) => (el ? el.textContent.toLowerCase() : "");
+          const match = (...els) => { const t = els.map(txt).join(" "); return words.every((w) => t.includes(w)); };
+          const title = probe.querySelector(".h2, summary");
+          if (title && match(title)) { hits.push([label, card.outerHTML]); continue; }
+          // a row matches with its label, its value and the heading it stands under (card title, section)
+          const sectionOf = (rows) => { let e = rows.previousElementSibling; while (e && !e.classList.contains("section")) e = e.previousElementSibling; return e; };
+          const pLabels = [...probe.querySelectorAll(".rows > .lbl")];
+          const keepIdx = new Set(pLabels.map((l, i) => (match(title, sectionOf(l.parentElement), l, l.nextElementSibling) ? i : -1)).filter((i) => i >= 0));
+          const labels = [...card.querySelectorAll(".rows > .lbl")];
+          const keep = labels.filter((_, i) => keepIdx.has(i));
+          if (!keep.length) { if (!labels.length && match(probe)) hits.push([label, card.outerHTML]); continue; }
+          for (const l of labels) if (!keep.includes(l)) { l.nextElementSibling?.remove(); l.remove(); }
+          card.querySelectorAll(":scope > .hint, :scope > p, .section, .outlook, :scope > button, :scope > .btn").forEach((e) => e.remove());
+          card.querySelectorAll(".rows").forEach((r) => { if (!r.children.length) r.remove(); });
+          hits.push([label, card.outerHTML]);
+        }
+      }
+      body = hits.length ? hits.map(([l, h]) => `<div class="hint" style="margin:4px 0 -6px">${esc(l)}</div>${h}`).join("") : `<div class="card"><p class="sub">Nichts gefunden für „${esc(this.st.sq)}“.</p></div>`;
+    } else body = parts[cur]();
+    return `<div class="stack">
+      <div class="stabs">
+        <div class="tabs" style="margin:0">${tabs.map(([k, l, ic]) => `<button class="${!q && cur === k ? "on" : ""}" data-act="stab" data-stab="${k}">${icon(ic, 16)} ${l}</button>`).join("")}</div>
+        <label class="ssearch">${icon("search", 16)}<input type="search" data-act="sq" placeholder="Einstellung suchen …" value="${esc(this.st.sq || "")}"></label>
+      </div>
+      ${body}
       <p class="hint">Änderungen werden sofort gespeichert. SmartHeat ${esc(this.config.version || "")}</p>
     </div>`;
+  }
+
+  _outlookStrip() {
+    const o = (this.status.house || {}).outlook || [];
+    if (!o.length) return "";
+    return `<div class="section">Wetter der nächsten Tage</div><div class="outlook">${o.map((d) => {
+      const day = new Date(d.date + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" });
+      return `<div><div class="k">${day}</div><div class="v" style="color:${tempColor(d.mean)}">${num(d.mean)}°</div><div class="sub">${d.low != null ? num(d.low) + "° bis " : ""}${num(d.high)}°${d.litres != null ? `<br>≈ ${num(d.litres)} l Öl` : ""}</div></div>`;
+    }).join("")}</div>`;
   }
 
   _seasonSettings() {
@@ -1106,7 +1177,11 @@ class SmartHeatPanel extends HTMLElement {
         <span class="lbl">Heizsaison-Schalter<small>Dein Helfer, mit dem du die Heizperiode festlegst. Ist er aus, bleiben alle Thermostate aus, Fenster werden ignoriert und es gibt keine Fenster-Nachrichten. Lüftungs- und Schimmelhinweise bleiben aktiv. Ohne Schalter ist immer Heizsaison.</small></span>
         <span><select data-act="gset" data-k="season_entity"><option value="">keiner – immer Heizsaison</option>${helpers.map((e) => `<option value="${esc(e)}" ${s.season_entity === e ? "selected" : ""}>${esc(this.name(e))} (${esc(e)})</option>`).join("")}</select>
         ${st ? `<span class="badge ${st.state === "on" ? "ok" : "warnb"}" style="margin-left:8px">${st.state === "on" ? "Heizsaison" : "Heizpause"}</span>` : ""}</span>
-      </div></div>
+        ${s.season_entity ? `<span class="lbl">Umschalten vorschlagen<small>Mit der Wettervorhersage: Nachricht, wenn die nächsten Tage kalt werden (oder Frost kommt) und die Heizsaison aus ist – oder umgekehrt im Frühjahr. Schalten musst du selbst.</small></span><label class="switch"><input type="checkbox" data-act="gset" data-k="season_hint" ${s.season_hint ? "checked" : ""}><span></span></label>
+          ${s.season_hint ? `${n("season_start_below", "Einschalten vorschlagen unter", "Mittel der nächsten 3 Tage", "°C", 'step="0.5" min="5" max="18"')}${n("season_stop_above", "Ausschalten vorschlagen über", "Mittel der nächsten 3 Tage", "°C", 'step="0.5" min="10" max="25"')}` : ""}` : ""}
+      </div>
+      ${this._outlookStrip()}
+      </div>
 
       <div class="card"><span class="h2">Ventilschutz</span>
       <p class="hint">Außerhalb der Heizsaison (Heizsaison-Schalter aus oder Sommerpause) öffnen alle Thermostate einmal im Monat für ein paar Minuten ganz und schließen danach wieder. So setzen sich die Ventile nicht fest. Wurde ein Termin verpasst, holt SmartHeat ihn nach.</p>
@@ -1182,7 +1257,13 @@ class SmartHeatPanel extends HTMLElement {
       </div></div>`;
   }
 
-  _energySettings() {
+  _energySettings(part) {
+    const all = this._energySettingsAll();
+    const cut = all.indexOf('<div class="card"><span class="h2">Sonnenstrom zum Heizen</span>');
+    return part === "pv" ? all.slice(cut) : all.slice(0, cut);
+  }
+
+  _energySettingsAll() {
     const s = this.config.settings; const h = this.status.house || {};
     const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
     const sw = (k, label, help) => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] ? "checked" : ""}><span></span></label>`;
@@ -1320,7 +1401,7 @@ class SmartHeatPanel extends HTMLElement {
 
   _energy() {
     const e = (this.status.house || {}).energy || {}; const pv = (this.status.house || {}).pv || {};
-    if (!e.configured && !pv.enabled && !this.config.settings.rod_entity) return `<div class="card"><span class="h2">Energie</span><p class="sub">Wähle unter Einstellungen → Heizöl deine Tank-Sensoren (z. B. Oilfox) und richte „Sonnenstrom zum Heizen“ ein.</p>${this.isAdmin ? `<button class="btn" data-act="nav" data-view="settings">Zu den Einstellungen</button>` : ""}</div>`;
+    if (!e.configured && !pv.enabled && !this.config.settings.rod_entity) return `<div class="card"><span class="h2">Energie</span><p class="sub">Wähle unter Einstellungen → Heizöl deine Tank-Sensoren (z. B. Oilfox) und richte „Sonnenstrom zum Heizen“ ein.</p>${this.isAdmin ? `<button class="btn" data-act="nav" data-view="settings" data-stab="cabinet">Zu den Einstellungen</button>` : ""}</div>`;
     const euro = (v) => (v == null ? "–" : v.toLocaleString("de-DE", { style: "currency", currency: "EUR" }));
     const days = (e.days || []).slice(-30);
     this.charts = {};
@@ -1340,7 +1421,9 @@ class SmartHeatPanel extends HTMLElement {
           <div><div class="k">Dieser Monat</div><div class="v">${num(e.month)} l</div><div class="sub">${euro(e.month_cost)}</div></div>
           <div><div class="k">Heizsaison (ab Juli)</div><div class="v">${Math.round(e.season || 0).toLocaleString("de-DE")} l</div><div class="sub">${euro(e.season_cost)} · ${Math.round(e.season_kwh || 0).toLocaleString("de-DE")} kWh</div></div>
           <div><div class="k">Verbrauch je Gradtag</div><div class="v">${e.litres_per_hdd != null ? num(e.litres_per_hdd) + " l" : "–"}</div><div class="sub">wetterbereinigt – je kleiner, desto sparsamer</div></div>
+          ${e.forecast_litres != null ? `<div><div class="k">Nächste ${e.forecast_days} Tage</div><div class="v">≈ ${num(e.forecast_litres)} l</div><div class="sub">${euro(e.forecast_cost)} · laut Wettervorhersage</div></div>` : ""}
         </div>
+        ${this._outlookStrip()}
         ${e.refills && e.refills.length ? `<p class="hint" style="margin-top:12px">Letzte Befüllungen: ${e.refills.map((r) => `${new Date(r.date).toLocaleDateString("de-DE")} (${r.litres.toLocaleString("de-DE")} l)`).join(", ")}</p>` : ""}</div>
       <div class="card"><span class="h2">Ölverbrauch pro Tag</span><p class="sub">Letzte 30 Tage. Oilfox misst nur wenige Male am Tag – einzelne Tage können daher schwanken.</p>${barChart("oil", oilBars, { unit: " l", emptyText: "Noch keine Verbrauchsdaten – kommt mit den nächsten Messungen." })}</div>
       <div class="card"><span class="h2">Kälte pro Tag (Heizgradtage)</span><p class="sub">Je kälter es draußen ist, desto höher der Balken. So lässt sich der Verbrauch fair zwischen milden und kalten Tagen vergleichen.</p>${barChart("hdd", hddBars, { unit: "", color: "var(--s1)", emptyText: "Noch keine Daten." })}</div>` : ""}
@@ -1467,7 +1550,18 @@ class SmartHeatPanel extends HTMLElement {
       switch (act) {
         case "menu": this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); break;
         case "back": this.go(this.st.back === "settings" ? "settings" : "home"); break;
-        case "nav": this.go(el.dataset.view); break;
+        case "nav": if (el.dataset.stab) { this.st.stab = el.dataset.stab; this.st.sq = ""; } this.go(el.dataset.view); break;
+        case "stab": this.st.stab = el.dataset.stab; this.st.sq = ""; try { localStorage.setItem("smartheat-stab", el.dataset.stab); } catch (e) { /* ignore */ } this.render(); break;
+        case "sq":
+          this.st.sq = el.value; clearTimeout(this._sqTimer);
+          this._sqTimer = setTimeout(() => {
+            this.render();
+            const i = this.shadowRoot.querySelector('[data-act="sq"]');
+            if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+          }, 250);
+          break;
+        case "seasonon": await this.hass.callService("homeassistant", "turn_on", { entity_id: this.config.settings.season_entity }); this.toast("Heizsaison eingeschaltet."); break;
+        case "seasonoff": await this.hass.callService("homeassistant", "turn_off", { entity_id: this.config.settings.season_entity }); this.toast("Heizsaison ausgeschaltet."); break;
         case "open": this.go("room", { room: el.dataset.room, tab: el.dataset.tab || "plan" }); break;
         case "tab": this.st.tab = el.dataset.tab; this.render(); if (this.st.tab === "device") this._loadDevice(); if (this.st.tab === "stats") this._loadStats(); if (this.st.tab === "setup") this._loadHealth(); break;
         case "range": this.st.range = el.dataset.r; this.stats = null; this.render(); this._loadStats(); break;

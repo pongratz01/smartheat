@@ -185,8 +185,11 @@ async def test_humidity_outdoor_and_labels(hass, setup, freezer):
                                    suggested_object_id="bad_trv_child_lock", original_name="Child lock")
     hass.states.async_set(lock.entity_id, "off", {"friendly_name": "Bad TRV Child lock"})
 
+    # flat 18 °C below the measured 19.5 °C: no heating, whatever the time of day
+    # (the result used to depend on the clock)
+    cool = {d: [{"start": "00:00", "temp": 18.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
     await client.send_json({"id": 20, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
-        "thermostats": [{"entity_id": "climate.bad_trv"}]}})
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": cool, "night_setback": {"enabled": False}}})
     assert (await client.receive_json())["success"]
     await hass.async_block_till_done()
 
@@ -724,6 +727,58 @@ async def test_buffer_with_exchanger_and_wood_stove(hass, setup, freezer):
     # a flow temperature sensor works as well
     hass.states.async_set("sensor.holzofen_pumpe", "35", {"unit_of_measurement": "°C", "device_class": "temperature"})
     assert not st.wood_active()
+
+
+async def test_rain_window_and_season_hint(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    notes = []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_x", _notify)
+    hass.states.async_set("input_boolean.heizsaison", "off")
+    hass.states.async_set("weather.home", "cloudy", {"temperature": 4.0, "humidity": 80})
+    await client.send_json({"id": 30, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "windows": ["binary_sensor.bad_fenster"]}})
+    assert (await client.receive_json())["success"]
+    await mgr.async_save_settings({
+        "weather_entity": "weather.home", "season_entity": "input_boolean.heizsaison",
+        "notify_targets": [{"service": "mobile_app_x", "events": ["rain_window", "season_hint"]}],
+        "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
+
+    async def tick(n=1):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # rain + open window -> one push, again only after closing/reopening
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await tick()
+    assert not any("regnet" in n["title"] for n in notes)
+    hass.states.async_set("weather.home", "rainy", {"temperature": 4.0, "humidity": 95})
+    await tick(3)
+    assert sum("regnet" in n["title"] for n in notes) == 1
+    assert mgr.house_status()["rain_rooms"] == [area.id]
+    hass.states.async_set("binary_sensor.bad_fenster", "off", {"device_class": "window"})
+    await hass.async_block_till_done()
+    await tick()
+    assert mgr.house_status()["rain_rooms"] == []
+
+    # cold days ahead while the heating season is off -> suggestion
+    from homeassistant.util import dt as dt_util2
+    today = dt_util2.now().date()
+    mgr.daily_forecast = [{"datetime": (today + timedelta(days=i)).isoformat() + "T12:00:00",
+                           "temperature": 7, "templow": -1} for i in range(4)]
+    mgr.update_outlook(dt_util2.now())
+    await hass.async_block_till_done()
+    assert mgr.house_status()["season_advice"] == "start"
+    assert any(n.get("title") == "Heizsaison einschalten?" for n in notes), notes
+    hass.states.async_set("input_boolean.heizsaison", "on")
+    mgr.update_outlook(dt_util2.now())
+    assert mgr.house_status()["season_advice"] is None
 
 
 async def test_house_entities_exist_right_after_start(hass, setup):

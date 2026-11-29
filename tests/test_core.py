@@ -234,3 +234,24 @@ def test_litres_per_hdd_skips_wood_days():
     from custom_components.smartheat.energy import litres_per_hdd
     days = {"2026-11-01": {"oil": 10, "hdd": 10}, "2026-11-02": {"oil": 1, "hdd": 10, "wood_min": 300}}
     assert litres_per_hdd(days) == 1.0
+
+
+def test_outlook_and_season_advice():
+    from datetime import date
+    from custom_components.smartheat.outlook import aggregate_hourly, daily_outlook, season_advice
+    fc = [{"datetime": "2026-11-29T12:00:00", "temperature": 6, "templow": 0},
+          {"datetime": "2026-11-30T12:00:00", "temperature": 4, "templow": -2},
+          {"datetime": "2026-12-01T12:00:00", "temperature": 8, "templow": 2},
+          {"datetime": "2026-11-28T12:00:00", "temperature": 9, "templow": 3}]
+    out = daily_outlook(fc, 15.0, 1.5, date(2026, 11, 29))
+    assert [d["date"] for d in out] == ["2026-11-29", "2026-11-30", "2026-12-01"]
+    assert out[0]["mean"] == 3.0 and out[0]["hdd"] == 12.0 and out[0]["litres"] == 18.0
+    assert season_advice(False, out, 5.0) == "start"
+    assert season_advice(True, out, 5.0) is None
+    warm = [{"date": "x", "mean": 18, "low": 10}, {"date": "y", "mean": 17, "low": 9}, {"date": "z", "mean": 19, "low": 11}]
+    assert season_advice(True, warm, 17.0) == "stop"
+    assert season_advice(True, warm, 9.0) is None          # still cold right now
+    assert season_advice(False, warm, 17.0) is None
+    hourly = [{"datetime": f"2026-11-29T{h:02d}:00:00", "temperature": h / 2} for h in range(24)]
+    agg = aggregate_hourly(hourly + [{"datetime": "2026-11-30T00:00:00", "temperature": 1}])
+    assert len(agg) == 1 and agg[0]["temperature"] == 11.5 and agg[0]["templow"] == 0

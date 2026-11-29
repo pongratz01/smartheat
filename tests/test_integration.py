@@ -788,3 +788,104 @@ async def test_house_entities_exist_right_after_start(hass, setup):
         assert hass.states.get(eid) is not None, eid
     mgr = hass.data[DOMAIN]["manager"]
     assert mgr.house_status()["energy"]["today"] == 0
+
+
+async def test_no_false_manual_and_stable_presence(hass, setup, freezer):
+    """Reported problems: thermostats on 'Hand' after coming home, 'Zurück zum Plan'
+    without effect, away/returning messages again and again."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    notes = []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_max", _notify)
+    hass.states.async_set("zone.home", "0", {"latitude": 48.0, "longitude": 11.0, "radius": 100})
+    hass.states.async_set("person.max", "home", {"latitude": 48.0, "longitude": 11.0, "gps_accuracy": 20})
+    await mgr.async_save_settings({
+        "presence_enabled": True, "away_delay": 1, "away_temp": 16, "return_enabled": True,
+        "notify_targets": [{"service": "notify.mobile_app_max", "name": "Max", "events": ["away", "returning"]}],
+        "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
+    # Aqara with on-device backup: one daily profile, 18 °C from 0:00 to 6:00 ...
+    sched = {d: [{"start": "00:00", "temp": 18.0}, {"start": "06:00", "temp": 21.0}, {"start": "12:00", "temp": 21.5},
+                 {"start": "18:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    sched["sun"] = [{"start": "00:00", "temp": 21.0}]          # ... but Sunday is warm all day in SmartHeat
+    await client.send_json({"id": 50, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "Bad E1", "device_backup": True}],
+        "schedule": sched}})
+    assert (await client.receive_json())["success"]
+    room = mgr.rooms[area.id]
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # 1) a late report of the away temperature after coming home is no manual change
+    hass.states.async_set("person.max", "not_home", {"latitude": 48.3, "longitude": 11.0, "gps_accuracy": 20})
+    await tick(3)
+    assert mgr.presence == "away"
+    away_t = hass.states.get("climate.bad_trv").attributes["temperature"]
+    assert away_t == 16
+    hass.states.async_set("person.max", "home", {"latitude": 48.0, "longitude": 11.0, "gps_accuracy": 20})
+    await tick(2)
+    plan_t = room.decision.temp
+    assert mgr.presence == "home" and hass.states.get("climate.bad_trv").attributes["temperature"] == plan_t
+    set_state("heat", 16.0)                        # Zigbee report arriving minutes late
+    await hass.async_block_till_done()
+    await tick()
+    assert room.override is None
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == plan_t   # re-asserted
+
+    # 2) the device's own backup schedule switching is no manual change either
+    local = dt_util.as_local(dt_util.now())
+    from custom_components.smartheat.device_schedule import device_schedule_temps
+    payload = room.device_schedule_payloads()[0]["payload"]
+    dev_t = sorted(device_schedule_temps("aqara_e1", payload, local.weekday(), local.hour * 60 + local.minute))[0]
+    if abs(dev_t - plan_t) > 0.05:
+        await tick(25)                               # outside the echo window
+        set_state("heat", dev_t)
+        await hass.async_block_till_done()
+        assert room.override is None
+
+    # 3) a real turn of the knob is still detected, and "back to plan" works
+    await tick(25)
+    set_state("heat", 23.5)
+    await hass.async_block_till_done()
+    assert room.override and room.override["temp"] == 23.5 and room.override["source"] == "device"
+    await room.async_clear_override()           # what the "Zurück zum Plan" button calls
+    await hass.async_block_till_done()
+    assert room.override is None and hass.states.get("climate.bad_trv").attributes["temperature"] == plan_t
+    set_state("heat", 23.5)                        # old value reported once more
+    await hass.async_block_till_done()
+    await tick()
+    assert room.override is None and hass.states.get("climate.bad_trv").attributes["temperature"] == plan_t
+
+    # 4) phone at home, but the tracker says "not_home" (sleeping phone) -> still home
+    notes.clear()
+    hass.states.async_set("person.max", "not_home", {"latitude": 48.0004, "longitude": 11.0, "gps_accuracy": 30})
+    await tick(5)
+    assert mgr.presence == "home" and not notes
+
+    # 5) really away, GPS wobbling a few hundred metres -> no "Willkommen zurück", one "away" only
+    fired = []
+    orig = mgr.async_fire_event
+    mgr.async_fire_event = lambda kind, area_id, **kw: (fired.append(kind), orig(kind, area_id, **kw))[1]
+    for i, lat in enumerate([48.05, 48.047, 48.052, 48.046, 48.051, 48.048, 48.05, 48.046] * 3):
+        hass.states.async_set("person.max", "not_home", {"latitude": lat, "longitude": 11.0, "gps_accuracy": 40})
+        await tick(4)
+    assert mgr.presence == "away"
+    assert fired.count("away") == 1 and "returning" not in fired, fired
+
+    # 6) a value changed on the device while nobody was home is dropped on arrival
+    await tick(25)
+    set_state("heat", 19.0)
+    await hass.async_block_till_done()
+    assert room.override and room.override["while_away"]
+    hass.states.async_set("person.max", "home", {"latitude": 48.0, "longitude": 11.0, "gps_accuracy": 20})
+    await tick()
+    assert room.override is None
+    log = mgr.house_status()["presence_log"]
+    assert [e["state"] for e in log][-2:] == ["away", "home"]

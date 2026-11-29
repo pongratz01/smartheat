@@ -176,3 +176,38 @@ def to_aqara_e1(schedule: dict, night: dict | None) -> tuple[dict, list[str]]:
     events = "|".join(f"{fmt_hm(s[0], leading_zero=False)},{s[2]:.1f}" for s in segs)
     value = f"{','.join(DAYS)}|{events}"
     return {"schedule_settings": value, "schedule": True}, warnings
+
+
+def device_schedule_temps(kind: str, payload: dict, weekday: int, minute: int, window: int = 15) -> set[float]:
+    """Temperatures the device's own backup schedule may set around this time.
+
+    The value in force now, plus the one before/after a switch point that lies
+    within ``window`` minutes (device clocks drift, reports arrive late).
+    weekday: 0 = Monday. Used to tell a schedule switch on the device from a
+    person turning the knob.
+    """
+    def points_for(day: int) -> list[tuple[int, float]]:
+        if kind == "sonoff_trvzb":
+            key = f"weekly_schedule_{SONOFF_DAY_NAMES[DAYS[day % 7]]}"
+            return _norm_sonoff(payload.get(key, "")) if payload.get(key) else []
+        value = payload.get("schedule_settings")
+        return list(_norm_aqara(value)[1]) if value else []
+
+    # timeline from yesterday to tomorrow, minutes relative to today 00:00
+    line: list[tuple[int, float]] = []
+    for offset in (-1, 0, 1):
+        line += [(m + offset * MINUTES_PER_DAY, t) for m, t in points_for(weekday + offset)]
+    line.sort()
+    if not line:
+        return set()
+
+    def temp_at(t: int) -> float:
+        cur = line[0][1]
+        for m, temp in line:
+            if m <= t:
+                cur = temp
+            else:
+                break
+        return cur
+
+    return {temp_at(minute - window), temp_at(minute), temp_at(minute + window)}

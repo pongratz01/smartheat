@@ -53,14 +53,37 @@ class ReturnEstimate:
     eta_minutes: float | None
 
 
-def estimate_return(name: str, track: Track, now: datetime, near_km: float) -> ReturnEstimate | None:
-    """Return an estimate if the person is heading home, else None."""
+def approach_km(track: Track) -> float:
+    """How much closer the person got over the tracked period (km)."""
+    if len(track.samples) < 2:
+        return 0.0
+    return track.samples[0][1] - track.samples[-1][1]
+
+
+def estimate_return(name: str, track: Track, now: datetime, near_km: float,
+                    home_km: float = 0.2) -> ReturnEstimate | None:
+    """Return an estimate if the person is really heading home, else None.
+
+    GPS positions jump around, so a few hundred metres up and down must not
+    count as "on the way home": the person has to be outside the home zone,
+    move towards home at travel speed and have come at least 0.5 km closer.
+    """
     if not track.samples:
         return None
     dist = track.samples[-1][1]
+    if dist <= home_km:
+        return None                          # at home – the tracker just says otherwise
     speed = track.approach_speed(now)
-    if speed is not None and speed >= 4:     # faster than walking slowly, towards home
+    if speed is None or approach_km(track) < 0.5:
+        return None
+    if speed >= 4:                           # faster than walking slowly, towards home
         return ReturnEstimate(name, dist, speed, dist / speed * 60)
-    if dist <= near_km and (speed is None or speed > 0.5):
+    if dist <= near_km and speed > 1:
         return ReturnEstimate(name, dist, speed, None)
     return None
+
+
+def at_home_by_gps(dist_km: float, accuracy_m: float | None, radius_m: float) -> bool:
+    """Position inside the home zone (allowing for the GPS accuracy)."""
+    acc = min(float(accuracy_m or 0), 150.0)
+    return dist_km * 1000 <= radius_m + acc

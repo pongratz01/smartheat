@@ -36,6 +36,11 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 OWN_WRITE_GRACE = timedelta(seconds=30)
+# Zigbee thermostats (Aqara E1) sometimes report an older setpoint minutes later.
+# A value SmartHeat itself sent within this time is never a manual change.
+ECHO_WINDOW = timedelta(minutes=20)
+# after "back to plan" the device needs a moment to take the new value
+CLEAR_GRACE = timedelta(minutes=3)
 VERIFY_TIMEOUT = 60
 
 
@@ -74,6 +79,15 @@ class ThermostatState:
         self.sent_at: datetime | None = None
         self.pending_handle = None
         self.mismatch_since: datetime | None = None
+        self.recent: list[tuple[datetime, float]] = []   # values SmartHeat sent lately
+
+    def remember(self, now: datetime, temp: float | None) -> None:
+        if temp is not None:
+            self.recent.append((now, float(temp)))
+        self.recent = [(t, v) for t, v in self.recent if now - t < ECHO_WINDOW][-20:]
+
+    def sent_recently(self, now: datetime, temp: float) -> bool:
+        return any(now - t < ECHO_WINDOW and abs(v - temp) < 0.05 for t, v in self.recent)
 
 
 class RoomController:
@@ -100,6 +114,7 @@ class RoomController:
         self.advice = None
         self._inferred: dict[str, bool] = {}
         self._window_long_sent = False
+        self._no_manual_until: datetime | None = None
         self._offline_since: dict[str, datetime] = {}
         self._offline_sent: set[str] = set()
         self._battery_sent: set[str] = set()
@@ -274,26 +289,72 @@ class RoomController:
             return
         ts = self.tstates.get(new.entity_id)
         fired = dt_util.as_local(event.time_fired) if getattr(event, "time_fired", None) else dt_util.now()
-        if ts and ts.sent_at and abs(fired - ts.sent_at) < OWN_WRITE_GRACE:
-            return
         if ts and ts.temp is not None and abs(float(new_t) - ts.temp) < 0.05:
+            return
+        if ts and ts.sent_at and abs(fired - ts.sent_at) < OWN_WRITE_GRACE:
+            # right after our own write the device may still show an older value:
+            # look again shortly and send once more if it did not take the new one
+            self._check_later(new.entity_id)
             return
         if self.decision.reason in ("window", "room_off"):
             return
-        # The device's own backup schedule switched: not a user action, re-assert.
-        if self.scheduled and abs(float(new_t) - self.scheduled.temp) < 0.05 and self._is_backup(new.entity_id):
-            if ts:
-                ts.temp = None
-            self.hass.async_create_task(self.async_evaluate())
+        reason = None
+        if ts and ts.sent_recently(fired, float(new_t)):
+            # a late report of something SmartHeat sent earlier (e.g. away temperature)
+            reason = "echo"
+        elif self._no_manual_until and fired < self._no_manual_until:
+            reason = "just reset"
+        elif self._device_schedule_switch(new.entity_id, float(new_t), fired):
+            # the thermostat's own backup schedule switched: not a user action
+            reason = "device schedule"
+        if reason:
+            _LOGGER.debug("%s: %s reports %s (%s) – not a manual change, re-asserting",
+                          self.area_id, new.entity_id, new_t, reason)
+            self._reassert(new.entity_id)
             return
         mode = self.settings["manual_override"]
         if mode == "ignore":
-            if ts:
-                ts.temp = None
-            self.hass.async_create_task(self.async_evaluate())
+            self._reassert(new.entity_id)
             return
-        _LOGGER.debug("%s: manual change on %s to %s", self.area_id, new.entity_id, new_t)
-        self.hass.async_create_task(self.async_set_override(float(new_t)))
+        _LOGGER.info("SmartHeat %s: manual change on %s to %s °C", self.area_id, new.entity_id, new_t)
+        self.hass.async_create_task(self.async_set_override(float(new_t), source="device"))
+
+    def _check_later(self, entity_id: str) -> None:
+        @callback
+        def _check(_now) -> None:
+            ts = self.tstates.get(entity_id)
+            st = self.hass.states.get(entity_id)
+            if not ts or not st or ts.temp is None:
+                return
+            cur = st.attributes.get("temperature")
+            if cur is not None and abs(float(cur) - ts.temp) >= 0.05:
+                self._reassert(entity_id)
+
+        async_call_later(self.hass, OWN_WRITE_GRACE.total_seconds() + 5, _check)
+
+    def _reassert(self, entity_id: str) -> None:
+        """Send SmartHeat's value again right away."""
+        ts = self.tstates.get(entity_id)
+        if ts:
+            ts.temp = None
+            ts.sent_at = None
+        self.hass.async_create_task(self.async_evaluate())
+
+    def _device_schedule_switch(self, entity_id: str, temp: float, when: datetime) -> bool:
+        """The value matches what the device's own backup schedule sets around now."""
+        if not self._is_backup(entity_id):
+            return False
+        from .device_schedule import device_schedule_temps  # noqa: PLC0415
+        local = dt_util.as_local(when)
+        minute = local.hour * 60 + local.minute
+        for p in self.device_schedule_payloads():
+            if p["entity_id"] != entity_id:
+                continue
+            therm = next((t for t in self.cfg.get("thermostats", []) if t["entity_id"] == entity_id), {})
+            offset = float(therm.get("offset", 0))
+            temps = device_schedule_temps(p["kind"], p["payload"], local.weekday(), minute)
+            return any(abs(temp - t) < 0.05 or abs(temp - (t + offset)) < 0.05 for t in temps)
+        return False
 
     def _is_backup(self, entity_id: str) -> bool:
         for t in self.cfg.get("thermostats", []):
@@ -309,7 +370,8 @@ class RoomController:
             boost=True,
         )
 
-    async def async_set_override(self, temp: float, minutes: int | None = -1, boost: bool = False) -> None:
+    async def async_set_override(self, temp: float, minutes: int | None = -1, boost: bool = False,
+                                 source: str = "app") -> None:
         """minutes: -1 = per settings, None = until next switch point, 0 = permanent."""
         now = dt_util.now()
         if minutes == -1:
@@ -326,12 +388,18 @@ class RoomController:
             until = now + timedelta(minutes=minutes)
         self.manager.store.set_override(self.area_id, {
             "temp": temp, "until": until.isoformat() if until else None, "set_at": now.isoformat(),
-            "boost": boost,
+            "boost": boost, "source": source,
+            # changed on the device while nobody was home -> dropped on arrival
+            "while_away": self.manager.presence != "home",
         })
         await self.async_evaluate()
 
     async def async_clear_override(self) -> None:
         self.manager.store.set_override(self.area_id, None)
+        self._no_manual_until = dt_util.now() + CLEAR_GRACE
+        for ts in self.tstates.values():      # send the plan value now, even if sent before
+            ts.temp = None
+            ts.sent_at = None
         await self.async_evaluate()
 
     # --------------------------------------------------------------- evaluation
@@ -792,6 +860,8 @@ class RoomController:
         matches = actual_hvac == hvac and (temp is None or (actual_temp is not None and abs(float(actual_temp) - temp) < 0.05))
         same_as_sent = ts.hvac == hvac and ts.temp == temp
         if matches:
+            if ts.temp != temp:
+                ts.remember(now, temp)
             ts.hvac, ts.temp = hvac, temp
             ts.mismatch_since = None
             return
@@ -817,6 +887,7 @@ class RoomController:
             return
 
         ts.hvac, ts.temp, ts.sent_at = hvac, temp, now
+        ts.remember(now, temp)
         try:
             if actual_hvac != hvac:
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": hvac})

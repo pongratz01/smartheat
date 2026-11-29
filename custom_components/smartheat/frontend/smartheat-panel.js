@@ -172,6 +172,10 @@ button { font:inherit; color:inherit; }
 .outlook { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:8px; }
 .outlook > div { background:var(--card2); border-radius:12px; padding:10px 12px; }
 .outlook .k { font-size:12px; color:var(--ink2); } .outlook .v { font-size:20px; font-weight:500; margin:2px 0; } .outlook .sub { font-size:12px; }
+.plog { display:grid; gap:2px; font-size:14px; }
+.plog > div { display:grid; grid-template-columns:150px 1fr auto; gap:12px; padding:6px 0; border-bottom:1px solid var(--line); }
+.plog .warnc { color:var(--warn, #f57c00); }
+@media (max-width: 700px) { .plog > div { grid-template-columns:1fr; gap:0; } }
 .tabs { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0 16px; }
 .tabs button { border:1px solid var(--line); background:var(--card); padding:8px 16px; border-radius:999px; cursor:pointer; color:var(--ink2); white-space:nowrap; }
 .tabs button.on { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
@@ -1460,6 +1464,14 @@ class SmartHeatPanel extends HTMLElement {
         ${s.return_enabled ? n("return_near_km", "Spätestens heizen ab", "Entfernung, ab der auf jeden Fall geheizt wird", "km", 'min="0.5" max="50" step="0.5"') : ""}` : ""}
       </div>
       ${s.presence_enabled && h.presence ? `<p class="hint" style="margin-top:12px">Gerade: ${h.presence === "home" ? "jemand ist zu Hause" : h.presence === "away" ? "niemand zu Hause – Heizung abgesenkt" : `${esc(h.returning ? h.returning.name : "")} ist auf dem Heimweg`}.</p>` : ""}
+      ${s.presence_enabled && (h.presence_log || []).length ? `<div class="section">Verlauf</div>
+        <p class="hint" style="margin-top:0">So hat SmartHeat eure Anwesenheit zuletzt erkannt. Ist jemand mit dem Handy zu Hause, zählt er als da – auch wenn die Ortung kurz „unterwegs“ meldet.</p>
+        <div class="plog">${h.presence_log.slice().reverse().map((e) => {
+          const d = new Date(e.t);
+          const when = d.toLocaleString("de-DE", { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+          const what = { home: "Jemand zu Hause", away: "Niemand zu Hause – abgesenkt", returning: "Heimweg erkannt – heizt vor" }[e.state] || e.state;
+          return `<div><span class="sub">${when}</span><span class="${e.state === "away" ? "warnc" : ""}">${what}</span><span class="sub">${esc(e.detail || "")}</span></div>`;
+        }).join("")}</div>` : ""}
     </div>`;
   }
 

@@ -26,7 +26,7 @@ from .const import (
 from .house_energy import EnergyTracker, PvController, StorageMonitor
 from .notify import Notifier
 from .outlook import WET, aggregate_hourly, daily_outlook, season_advice
-from .presence import ReturnEstimate, Track, distance_km, estimate_return
+from .presence import at_home_by_gps, ReturnEstimate, Track, distance_km, estimate_return
 from .room import RoomController
 from .store import SmartHeatStore
 from .websocket import async_register_websocket
@@ -62,6 +62,8 @@ class SmartHeatManager:
         self._tracks: dict[str, Track] = {}
         self.returning: ReturnEstimate | None = None
         self._returning_since: datetime | None = None
+        self._absence_notified: set[str] = set()
+        self._home_since: datetime | None = None
         self._vac_unsub = None
         self.day_remap: dict = {}
         self.free_days: dict = {}               # date -> reason text
@@ -94,22 +96,48 @@ class SmartHeatManager:
         persons = self.persons()
         states = [self.hass.states.get(p) for p in persons]
         states = [st for st in states if st is not None]
-        if not states or any(st.state == "home" for st in states):
+        home = self.hass.states.get("zone.home")
+        hl = home.attributes.get("latitude") if home else None
+        ho = home.attributes.get("longitude") if home else None
+        radius = float(home.attributes.get("radius", 100)) if home else 100.0
+
+        def dist_of(st) -> tuple[float | None, float | None]:
+            lat, lon = st.attributes.get("latitude"), st.attributes.get("longitude")
+            if hl is None or lat is None or lon is None:
+                return None, None
+            return distance_km(hl, ho, float(lat), float(lon)), st.attributes.get("gps_accuracy")
+
+        at_home = []
+        for st in states:
+            if st.state == "home":
+                at_home.append(st.name)
+                continue
+            d, acc = dist_of(st)
+            # tracker says "away" but the phone is inside the home zone (router tracker of a
+            # sleeping phone, GPS hop): still at home
+            if d is not None and at_home_by_gps(d, acc, radius):
+                at_home.append(st.name)
+        if not states or at_home:
+            if prev != "home":
+                self._log_presence(now, "home", ", ".join(at_home) or "–")
+                self._arrived(now)
             self.presence, self._away_since, self.returning, self._returning_since = "home", None, None, None
+            self._home_since = self._home_since or now
+            if now - self._home_since >= timedelta(minutes=10):
+                self._absence_notified = set()   # really back: the next absence may notify again
             return
+        self._home_since = None
         if self._away_since is None:
             self._away_since = now
-        home = self.hass.states.get("zone.home")
         estimate = None
-        if s["return_enabled"] and home and home.attributes.get("latitude") is not None:
-            hl, ho = home.attributes["latitude"], home.attributes["longitude"]
+        if s["return_enabled"] and hl is not None:
             for st in states:
-                lat, lon = st.attributes.get("latitude"), st.attributes.get("longitude")
-                if lat is None or lon is None:
-                    continue
+                d, acc = dist_of(st)
+                if d is None or (acc is not None and float(acc) > 500):
+                    continue                     # too inaccurate to tell anything
                 track = self._tracks.setdefault(st.entity_id, Track())
-                track.add(now, distance_km(hl, ho, float(lat), float(lon)))
-                est = estimate_return(st.name, track, now, float(s["return_near_km"]))
+                track.add(now, d)
+                est = estimate_return(st.name, track, now, float(s["return_near_km"]), radius / 1000)
                 if est is None:
                     continue
                 need = self.max_heatup_minutes() + 10
@@ -126,11 +154,33 @@ class SmartHeatManager:
             self.presence, self.returning, self._returning_since = "away", None, None
         else:
             self.presence = "home"
-        if self.presence != prev and self.presence in ("away", "returning"):
+        if self.presence != prev:
+            detail = (f"{self.returning.name}, {self.returning.distance:.1f} km" if self.returning
+                      else f"seit {self._away_since.strftime('%H:%M')} niemand da")
+            self._log_presence(now, self.presence, detail)
+        # one message each per absence – no back and forth when the GPS wobbles
+        if self.presence != prev and self.presence in ("away", "returning") and self.presence not in self._absence_notified:
+            self._absence_notified.add(self.presence)
             data = {"temp": s["away_temp"]}
             if self.returning:
                 data.update(name=self.returning.name, eta=self.returning.eta_minutes)
             self.async_fire_event(self.presence, None, **data)
+
+    def _log_presence(self, now: datetime, state: str, detail: str) -> None:
+        log = self.store.runtime.setdefault("presence_log", [])
+        log.append({"t": now.isoformat(), "state": state, "detail": detail})
+        del log[:-30]
+        self.store.async_delay_save_runtime()
+
+    def _arrived(self, now: datetime) -> None:
+        """Somebody is home again: settings changed on a thermostat while nobody was here
+        (late reports, device schedule) are dropped – back to the plan."""
+        for area_id, ov in list(self.store.runtime.get("overrides", {}).items()):
+            if ov and ov.get("while_away") and ov.get("source") == "device" and not ov.get("boost"):
+                self.store.set_override(area_id, None)
+                room = self.rooms.get(area_id)
+                if room:
+                    self.hass.async_create_task(room.async_evaluate())
 
     def _planned_vacation(self) -> tuple[datetime | None, datetime | None]:
         s = self.store.settings
@@ -530,6 +580,7 @@ class SmartHeatManager:
             "heating_minutes_today": sum(r["today"]["heating"] for r in rooms),
             "ventilate": [r["area_id"] for r in rooms if r["ventilation"] and r["ventilation"]["recommended"]],
             "presence": self.presence if self.store.settings["presence_enabled"] else None,
+            "presence_log": list(self.store.runtime.get("presence_log", []))[-15:],
             "away_since": self._away_since.isoformat() if self._away_since else None,
             "returning": (
                 {"name": self.returning.name, "distance": round(self.returning.distance, 1),

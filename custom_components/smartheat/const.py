@@ -133,6 +133,7 @@ DEFAULT_SETTINGS = {
     "profile_entity": "",          # input_select whose option names the profile
     # rooms that influence each other: [{"a", "b", "kind": open|stairs, "share_windows"}]
     "room_links": [],
+    "guest_entity": "",            # optional helper switch: guests here -> never "nobody home"
     # close valves early so rooms do not overshoot (learned per room)
     "overshoot_protect": True,
     # weather outlook

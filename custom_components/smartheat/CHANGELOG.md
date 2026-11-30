@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.15.0
+- **Knöpfe in den Benachrichtigungen:** direkt am Handy antworten – „Kein Fenster offen“, „Doch jemand da“, „Komme nicht heim“, „Heizsaison einschalten/beenden“.
+- **Gäste-Modus:** „Gäste da?“ auf der Startseite (bis morgen 8 Uhr), optional über einen eigenen Schalter oder die Aktion `smartheat.guest_mode`. Dann wird nicht abgesenkt, auch wenn von euch niemand da ist.
+- **Wer braucht die Wärme?** Statistik mit dem Anteil jedes Raums an der Heizzeit – grob umgelegt auf Heizöl und Kosten.
+
 ## 0.14.0
 - **Behoben: Heimweg falsch erkannt** – wer in der Nähe herumfährt (z. B. Zustellung), löste „Heimweg erkannt“ aus. Die Schätzung braucht jetzt mindestens 10 Minuten und 2 km stetige Annäherung, fährt die Person wieder weg, hört das Vorheizen sofort auf. Neu: pro Person „Nur nach Entfernung“.
 - **Behoben: „Thermostat steht auf 13,0 °C statt 13,0 °C“** – der Sonoff schaltete selbst von „Automatik“ auf „Heizen“; das gilt nicht mehr als Fehler, die Meldung nennt jetzt den echten Unterschied.

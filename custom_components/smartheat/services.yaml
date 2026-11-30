@@ -52,3 +52,11 @@ set_profile:
       required: true
       selector:
         text:
+guest_mode:
+  fields:
+    hours:
+      selector:
+        number:
+          min: -1
+          max: 336
+          step: 1

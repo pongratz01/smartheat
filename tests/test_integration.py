@@ -1125,3 +1125,50 @@ async def test_diagnostics_and_room_log(hass, setup, freezer):
     data = await async_get_config_entry_diagnostics(hass, entry)
     assert area.id in data["rooms"] and data["rooms"][area.id]["log"]
     assert "persons" not in data["house"]
+
+
+async def test_guest_mode_notification_buttons_cost_split(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    notes = []
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_handy", _notify)
+    hass.states.async_set("zone.home", "0", {"latitude": 48.0, "longitude": 11.0, "radius": 100})
+    hass.states.async_set("person.max", "not_home", {"latitude": 48.3, "longitude": 11.0, "gps_accuracy": 20})
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {"thermostats": [{"entity_id": "climate.bad_trv"}],
+                                                                          "window_drop_detect": True}), push_schedule=False)
+    await mgr.async_save_settings({"presence_enabled": True, "away_delay": 1,
+                                   "notify_targets": [{"service": "mobile_app_handy", "events": ["away", "window_drop"]}],
+                                   "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await tick(3)
+    assert mgr.presence == "away"
+    away = [n for n in notes if n.get("title") == "Niemand zu Hause"]
+    assert away and away[0]["data"]["actions"][0]["action"] == "SMARTHEAT|guest|-"
+    # "Doch jemand da" pressed on the phone -> guest mode until tomorrow 8:00
+    hass.bus.async_fire("mobile_app_notification_action", {"action": "SMARTHEAT|guest|-"})
+    await hass.async_block_till_done()
+    assert mgr.presence == "home" and mgr.house_status()["guest_until"]
+    assert room.decision.reason != "away"
+    await mgr.async_set_guest(0)
+    await tick(2)
+    assert mgr.presence == "away"
+
+    # "Kein Fenster offen" button
+    room._drop_until = dt_util.now() + timedelta(minutes=30)
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"SMARTHEAT|nodrop|{area.id}"})
+    await hass.async_block_till_done()
+    assert not room.drop_active()
+
+    split = mgr.cost_split(7)
+    assert split["rooms"][0]["area_id"] == area.id and split["days"] == 7

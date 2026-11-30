@@ -69,6 +69,7 @@ class SmartHeatManager:
         self._returning_entity: str | None = None
         self._returning_min: float | None = None
         self._last_dist: dict[str, float] = {}
+        self._return_blocked_until: datetime | None = None
         self._vac_unsub = None
         self.day_remap: dict = {}
         self.free_days: dict = {}               # date -> reason text
@@ -97,6 +98,12 @@ class SmartHeatManager:
         prev = self.presence
         if not s["presence_enabled"] or self.vacation_until(now):
             self.presence, self._away_since, self.returning = "home", None, None
+            return
+        if self.guest_until(now):
+            # guests (or the cleaning lady, grandma …) are here: behave as if somebody is home
+            if prev != "home":
+                self._log_presence(now, "home", "Gäste da")
+            self.presence, self._away_since, self.returning, self._returning_since = "home", None, None, None
             return
         persons = self.persons()
         states = [self.hass.states.get(p) for p in persons]
@@ -157,6 +164,8 @@ class SmartHeatManager:
                     if estimate is None or (est.eta_minutes or 0) < (estimate.eta_minutes or 0):
                         estimate, est_entity = est, st.entity_id
         cancelled = False
+        if estimate and self._return_blocked_until and now < self._return_blocked_until:
+            estimate = None                      # "komme nicht heim" from the notification
         if estimate:
             if self._returning_entity != est_entity or self._returning_min is None:
                 self._returning_entity, self._returning_min = est_entity, estimate.distance
@@ -189,6 +198,99 @@ class SmartHeatManager:
             if self.returning:
                 data.update(name=self.returning.name, eta=self.returning.eta_minutes)
             self.async_fire_event(self.presence, None, **data)
+
+    # ------------------------------------------------------------- guests
+    def guest_until(self, now: datetime | None = None) -> datetime | None:
+        """Guest mode active until … (panel/service/notification, or a helper switch)."""
+        now = now or dt_util.now()
+        ent = self.store.settings.get("guest_entity")
+        st = self.hass.states.get(ent) if ent else None
+        if st is not None and st.state == "on":
+            return now + timedelta(days=365)
+        raw = self.store.runtime.get("guest_until")
+        until = dt_util.parse_datetime(raw) if raw else None
+        if until and until > now:
+            return until
+        if raw:
+            self.store.runtime.pop("guest_until", None)
+        return None
+
+    async def async_set_guest(self, hours: float | None) -> None:
+        """hours None/0 = off; -1 = until tomorrow 8:00."""
+        now = dt_util.now()
+        if not hours:
+            self.store.runtime.pop("guest_until", None)
+        else:
+            if hours < 0:
+                until = (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+            else:
+                until = now + timedelta(hours=hours)
+            self.store.runtime["guest_until"] = until.isoformat()
+        self.store.async_delay_save_runtime()
+        self.update_presence()
+        for room in self.rooms.values():
+            await room.async_evaluate()
+        async_dispatcher_send(self.hass, SIGNAL_HOUSE)
+
+    # ------------------------------------------------ notification buttons
+    NOTIFY_ACTIONS = {
+        "window_drop": [("nodrop", "Kein Fenster offen")],
+        "away": [("guest", "Doch jemand da")],
+        "returning": [("notreturning", "Komme nicht heim")],
+        "manual": [("toplan", "Zurück zum Plan")],
+    }
+
+    def notify_actions(self, kind: str, area_id: str | None, data: dict) -> list[dict]:
+        acts = list(self.NOTIFY_ACTIONS.get(kind, []))
+        if kind == "season_hint":
+            acts = [("season_on", "Heizsaison einschalten")] if data.get("advice") == "start" else [("season_off", "Heizsaison beenden")]
+        return [{"action": f"SMARTHEAT|{cmd}|{area_id or '-'}", "title": title} for cmd, title in acts]
+
+    async def _on_notify_action(self, event) -> None:
+        action = str(event.data.get("action", ""))
+        if not action.startswith("SMARTHEAT|"):
+            return
+        _, cmd, area_id = (action.split("|") + ["", ""])[:3]
+        room = self.rooms.get(area_id) if area_id and area_id != "-" else None
+        _LOGGER.info("SmartHeat: Knopf in der Benachrichtigung: %s %s", cmd, area_id)
+        if cmd == "nodrop" and room:
+            await room.async_dismiss_drop()
+        elif cmd == "toplan" and room:
+            await room.async_clear_override()
+        elif cmd == "guest":
+            await self.async_set_guest(-1)
+        elif cmd == "notreturning":
+            self._return_blocked_until = dt_util.now() + timedelta(minutes=90)
+            if self.presence == "returning":
+                self.presence, self.returning, self._returning_since = "away", None, None
+                self._log_presence(dt_util.now(), "away", "„Komme nicht heim“ gedrückt")
+                for r in self.rooms.values():
+                    await r.async_evaluate()
+        elif cmd in ("season_on", "season_off"):
+            ent = self.store.settings.get("season_entity")
+            if ent:
+                await self.hass.services.async_call("homeassistant", "turn_on" if cmd == "season_on" else "turn_off",
+                                                    {"entity_id": ent}, blocking=True)
+        async_dispatcher_send(self.hass, SIGNAL_HOUSE)
+
+    # ----------------------------------------------- heating share per room
+    def cost_split(self, days: int = 30) -> dict:
+        """Rough split of the oil used in the last days by heating minutes per room."""
+        rooms = {}
+        for area_id, room in self.rooms.items():
+            minutes = sum(d.get("heating", 0) for d in room.last_days(days))
+            rooms[area_id] = minutes
+        total = sum(rooms.values())
+        e_days = sorted(self.energy.data.get("days", {}).items())[-days:]
+        litres = sum(d.get("oil", 0.0) for _, d in e_days) if self.store.settings.get("oil_entities") else None
+        price = float(self.store.settings.get("oil_price") or 0) or None
+        out = []
+        for area_id, minutes in sorted(rooms.items(), key=lambda x: -x[1]):
+            share = minutes / total if total else 0.0
+            out.append({"area_id": area_id, "minutes": minutes, "share": round(share, 3),
+                        "litres": round(litres * share, 1) if litres else None,
+                        "cost": round(litres * share * price, 2) if litres and price else None})
+        return {"days": days, "total_minutes": total, "litres": round(litres, 1) if litres else None, "rooms": out}
 
     # ------------------------------------------------------- connected rooms
     @property
@@ -708,6 +810,8 @@ class SmartHeatManager:
             "sunny_today": sorted(self.sunny_hours),
             "outlook": self.outlook,
             "tado": self.tado_status(),
+            "guest_until": (g.isoformat() if (g := self.guest_until()) and g.year - dt_util.now().year < 1 else
+                            ("helper" if g else None)),
             "links": self.links,
             "link_conflicts": self.link_conflicts(),
             "season_advice": self.season_advice(),
@@ -749,6 +853,7 @@ class SmartHeatManager:
         persons = self.hass.states.async_entity_ids("person")
         if persons:
             self._unsubs.append(async_track_state_change_event(self.hass, persons, self._on_person))
+        self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_notify_action))
         self.update_presence()
 
     async def async_stop(self) -> None:
@@ -990,6 +1095,11 @@ def _register_services(hass: HomeAssistant) -> None:
         vol.Optional("end"): cv.datetime, vol.Optional("temperature"): vol.Coerce(float)}))
     hass.services.async_register(DOMAIN, "vacation_stop", vacation_stop, vol.Schema({}))
     hass.services.async_register(DOMAIN, "valve_exercise", valve_exercise, vol.Schema({}))
+
+    async def guest_mode(call):
+        await hass.data[DOMAIN]["manager"].async_set_guest(call.data.get("hours", -1))
+
+    hass.services.async_register(DOMAIN, "guest_mode", guest_mode, vol.Schema({vol.Optional("hours"): vol.Coerce(float)}))
 
 
 def _file_version(name: str = PANEL_JS) -> str:

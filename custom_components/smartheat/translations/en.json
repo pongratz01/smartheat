@@ -152,6 +152,16 @@
           "description": "Name of the profile."
         }
       }
+    },
+    "guest_mode": {
+      "name": "Guest mode",
+      "description": "Guests are here: SmartHeat does not lower the heating while none of you is home.",
+      "fields": {
+        "hours": {
+          "name": "Hours",
+          "description": "How long (0 = off, -1 = until 8 am tomorrow)."
+        }
+      }
     }
   }
 }

@@ -45,6 +45,7 @@ const fm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (t, d = 1) => (t == null || isNaN(t) ? "–" : Number(t).toFixed(d).replace(".", ","));
+const euro = (v) => (v == null ? "–" : Number(v).toLocaleString("de-DE", { style: "currency", currency: "EUR" }));
 const deg = (t) => (t == null ? "–" : `${num(t)} °C`);
 const todayIdx = () => (new Date().getDay() + 6) % 7;
 const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "");
@@ -178,6 +179,8 @@ button { font:inherit; color:inherit; }
 @media (max-width: 700px) { .plog > div { grid-template-columns:1fr; gap:0; } }
 .news { border-left:4px solid var(--accent, var(--primary-color)); margin-bottom:14px; }
 .news ul { margin:8px 0 0; padding-left:20px; line-height:1.55; }
+.chip .x { border:0; background:transparent; cursor:pointer; color:inherit; padding:0 0 0 4px; font:inherit; }
+button.chip { cursor:pointer; font:inherit; }
 .tabs { display:flex; gap:6px; flex-wrap:wrap; margin:18px 0 16px; }
 .tabs button { border:1px solid var(--line); background:var(--card); padding:8px 16px; border-radius:999px; cursor:pointer; color:var(--ink2); white-space:nowrap; }
 .tabs button.on { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
@@ -563,6 +566,10 @@ class SmartHeatPanel extends HTMLElement {
     if (h.presence === "away") chips.push(`<span class="chip">${icon("person")} Niemand zu Hause – abgesenkt</span>`);
     else if (h.presence === "returning" && h.returning) chips.push(`<span class="chip heat">${icon("car")} ${esc(h.returning.name)} kommt heim${h.returning.eta ? ` (ca. ${h.returning.eta} min)` : ""}</span>`);
     else if (h.presence === "home" && h.persons) { const home = h.persons.filter((p) => p.home).map((p) => p.name); if (home.length) chips.push(`<span class="chip">${icon("person")} Zu Hause: ${esc(home.join(", "))}</span>`); }
+    if (this.config.settings.presence_enabled) {
+      if (h.guest_until) chips.push(`<span class="chip heat">${icon("person")} Gäste da${h.guest_until !== "helper" ? ` bis ${new Date(h.guest_until).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : ""}${h.guest_until !== "helper" ? ` <button class="x" data-act="guest" data-h="0" title="Gäste-Modus beenden">✕</button>` : ""}</span>`);
+      else chips.push(`<button class="chip" data-act="guest" data-h="-1" title="Nicht absenken, auch wenn von euch niemand da ist – bis morgen 8 Uhr">${icon("person")} Gäste da?</button>`);
+    }
     if (h.season_active === false) chips.push(`<span class="chip">${icon("pause")} Heizpause</span>`);
     if (h.free_today) chips.push(`<span class="chip">${icon("leaf")} Heute frei: ${esc(h.free_today)} – Heizzeiten wie ${({ mon: "Montag", tue: "Dienstag", wed: "Mittwoch", thu: "Donnerstag", fri: "Freitag", sat: "Samstag", sun: "Sonntag" })[this.config.settings.free_day_profile] || "Sonntag"}</span>`);
     if ((h.profiles || []).length > 1) chips.push(`<span class="chip">${icon("clock")} Profil:
@@ -995,6 +1002,7 @@ class SmartHeatPanel extends HTMLElement {
     const dstart = new Date(); dstart.setHours(0, 0, 0, 0); dstart.setDate(dstart.getDate() - ({ "24h": 7, "7d": 7, "30d": 30 }[this.st.range] - 1));
     this.stats = { loading: true };
     try {
+      this._costSplit = await this.ws("smartheat/cost_split", { days: { "24h": 7, "7d": 7, "30d": 30 }[this.st.range] }).catch(() => null);
       const [line, day] = await Promise.all([
         this.ws("recorder/statistics_during_period", { start_time: start.toISOString(), end_time: end.toISOString(), statistic_ids: ids, period: hours <= 24 ? "5minute" : "hour", types: ["mean"] }),
         this.ws("recorder/statistics_during_period", { start_time: dstart.toISOString(), end_time: end.toISOString(), statistic_ids: daily, period: "day", types: ["change"] }),
@@ -1097,6 +1105,11 @@ class SmartHeatPanel extends HTMLElement {
       <div class="card"><span class="h2">Alle Räume im Überblick</span>
         <table class="data"><tr><th>Raum</th><th class="r">Ø Temperatur</th><th class="r">Heizdauer</th><th class="r">Fenster offen</th></tr>
         ${rooms.map((a, i) => `<tr><td>${esc(this.area(a).name)}</td><td class="r">${deg(avg[i].v)}</td><td class="r">${minutesText(per[i].mins.reduce((x, b) => x + b.value, 0))}</td><td class="r">${minutesText(win[i].v)}</td></tr>`).join("")}</table></div>
+      ${(() => { const c = this._costSplit; if (!c || !c.total_minutes) return ""; const max = Math.max(...c.rooms.map((r) => r.share), 0.01);
+        return `<div class="card"><span class="h2">Wer braucht die Wärme?</span><p class="sub">Anteil an der Heizzeit, letzte ${c.days} Tage${c.litres ? ` – grob umgelegt auf ${num(c.litres)} l Heizöl (inkl. Warmwasser, Heizkörpergröße unbekannt)` : ""}</p>
+        <table class="data"><tr><th>Raum</th><th></th><th class="r">Heizzeit</th><th class="r">Anteil</th>${c.litres ? `<th class="r">≈ Öl</th>` : ""}${c.rooms.some((r) => r.cost != null) ? `<th class="r">≈ Kosten</th>` : ""}</tr>
+        ${c.rooms.map((r) => `<tr><td>${esc(this.area(r.area_id).name)}</td><td style="width:35%"><div style="height:8px;border-radius:4px;background:var(--accent, var(--primary-color));width:${Math.round(r.share / max * 100)}%"></div></td>
+          <td class="r">${minutesText(r.minutes)}</td><td class="r">${Math.round(r.share * 100)} %</td>${c.litres ? `<td class="r">${r.litres != null ? num(r.litres) + " l" : "–"}</td>` : ""}${c.rooms.some((x) => x.cost != null) ? `<td class="r">${r.cost != null ? euro(r.cost) : "–"}</td>` : ""}</tr>`).join("")}</table></div>`; })()}
       <div class="card"><span class="h2">Nicht zu warm</span><p class="sub">Was jeder Raum über das Nachheizen seines Heizkörpers gelernt hat – letzte 7 Tage</p>
         <table class="data"><tr><th>Raum</th><th class="r">Nachheizen</th><th class="r">Ventil schließt</th><th class="r">&gt; 0,5 °C zu warm</th></tr>
         ${rooms.map((a) => { const o = (this.rs(a) || {}).overshoot; if (!o) return ""; return `<tr><td>${esc(this.area(a).name)}</td><td class="r">${o.cycles ? "+" + num(o.lead) + " °C" : "lernt noch"}</td><td class="r">${o.enabled ? num(o.lead) + " °C vor dem Ziel" : "aus"}</td><td class="r">${minutesText(o.over_minutes_7d)}</td></tr>`; }).join("")}</table></div>
@@ -1554,6 +1567,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         ${s.presence_enabled ? `
         <span class="lbl">Wer wohnt hier?</span><div class="checks" style="margin:0">${persons.length ? persons.map((p) => `<label class="tg"><input type="checkbox" data-act="person" value="${esc(p.entity_id)}" ${chosen.includes(p.entity_id) ? "checked" : ""}> ${esc(p.name)} <span class="sub">(${p.home ? "zu Hause" : "unterwegs"})</span></label>`).join("") : `<span class="sub">In Home Assistant sind keine Personen angelegt.</span>`}</div>
         ${n("away_delay", "Absenken nach", "Wenn wirklich alle weg sind", "Minuten", 'min="0" max="240" step="5"')}
+        <span class="lbl">Gäste-Schalter<small>Optional: dein Helfer (input_boolean). Ist er an, wird nie abgesenkt – z. B. wenn Oma oder Gäste da sind. Ohne Schalter geht es auch über „Gäste da?“ auf der Startseite oder den Knopf in der Benachrichtigung.</small></span>
+        <select data-act="gset" data-k="guest_entity"><option value="">keiner</option>${Object.keys(this.hass.states).filter((e) => e.startsWith("input_boolean.") || e.startsWith("switch.")).sort().map((e) => `<option value="${esc(e)}" ${s.guest_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
         ${n("away_temp", "Höchstens so warm, solange niemand da ist", "Räume, die laut Plan kühler sind, bleiben kühler", "°C", 'min="10" max="22" step="0.5"')}
         <span class="lbl">Heimkehr erkennen und vorheizen<small>Über die Handy-Ortung (Companion-App).</small></span>
         <label class="switch"><input type="checkbox" data-act="gset" data-k="return_enabled" ${s.return_enabled ? "checked" : ""}><span></span></label>
@@ -1626,7 +1641,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
     };
     return `<div class="card"><span class="h2">Benachrichtigungen</span>
-      <p class="hint">Wähle Gruppen oder einzelne Handys und welche Nachrichten sie bekommen. Wer in mehreren gewählten Gruppen ist, bekommt jede Nachricht trotzdem nur einmal. Nachrichten verschwinden vom Handy, sobald sich das Thema erledigt hat.</p>
+      <p class="hint">Wähle Gruppen oder einzelne Handys und welche Nachrichten sie bekommen. Wer in mehreren gewählten Gruppen ist, bekommt jede Nachricht trotzdem nur einmal. Nachrichten verschwinden vom Handy, sobald sich das Thema erledigt hat. Manche haben einen Knopf zum direkten Antworten, z. B. „Kein Fenster offen“, „Doch jemand da“, „Komme nicht heim“ oder „Heizsaison einschalten“.</p>
       <div class="rows" style="margin-bottom:12px">
         <span class="lbl">Nur an Personen, die zu Hause sind<small>Wer unterwegs ist, bekommt die Nachricht bei der Ankunft – aber nur, wenn sie dann noch aktuell ist.</small></span>
         <label class="switch"><input type="checkbox" data-act="gset" data-k="notify_presence" ${s.notify_presence !== false ? "checked" : ""}><span></span></label>
@@ -1762,6 +1777,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "linkset": { const links = (this.config.settings.room_links || []).map((l) => ({ ...l })); const l = links[Number(el.dataset.i)];
           if (el.dataset.k === "kind") { l.kind = el.value; l.share_windows = el.value === "open"; } else l.share_windows = el.checked;
           await this._saveLinks(links); break; }
+        case "guest": this.status.house = await this.ws("smartheat/guest", { hours: Number(el.dataset.h) }); this.toast(Number(el.dataset.h) ? "Gäste-Modus an – bis morgen 8 Uhr wird nicht abgesenkt." : "Gäste-Modus aus."); this.render(); break;
         case "distonly": { const set = new Set(this.config.settings.return_distance_only || []); el.checked ? set.add(el.dataset.p) : set.delete(el.dataset.p);
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { return_distance_only: [...set] } }); this.render(); break; }
         case "person": { const set = new Set(this.config.settings.presence_persons || []);

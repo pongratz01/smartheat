@@ -152,6 +152,16 @@
           "description": "Name des Profils, z. B. Homeoffice."
         }
       }
+    },
+    "guest_mode": {
+      "name": "Gäste-Modus",
+      "description": "Gäste sind da: SmartHeat senkt nicht ab, auch wenn von euch niemand zu Hause ist.",
+      "fields": {
+        "hours": {
+          "name": "Stunden",
+          "description": "Wie lange (0 = aus, -1 = bis morgen 8 Uhr)."
+        }
+      }
     }
   }
 }

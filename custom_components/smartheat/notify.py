@@ -302,7 +302,8 @@ class Notifier:
         for dev in devices:
             action = self._deliver_now(kind, self.person_for(dev), nobody, quiet)
             if action == "send":
-                if await self.async_send(dev, title, text, f"smartheat_{kind}_{area_id or 'house'}"):
+                if await self.async_send(dev, title, text, f"smartheat_{kind}_{area_id or 'house'}",
+                                         self.manager.notify_actions(kind, area_id, data)):
                     sent += 1
             elif action == "queue":
                 self._enqueue(dev, kind, area_id, data, now)
@@ -344,21 +345,24 @@ class Notifier:
                     continue
                 title, text = msg
                 text = f"{text} (seit {dt_util.as_local(created).strftime('%H:%M')} Uhr)"
-                if await self.async_send(dev, title, text, f"smartheat_{item['kind']}_{item['area_id'] or 'house'}"):
+                if await self.async_send(dev, title, text, f"smartheat_{item['kind']}_{item['area_id'] or 'house'}",
+                                         self.manager.notify_actions(item["kind"], item["area_id"], item["data"])):
                     sent += 1
             if not items:
                 del queue[dev]
         self.manager.store.async_delay_save_runtime()
         return sent
 
-    async def async_send(self, service: str, title: str, text: str, tag: str | None = None) -> bool:
+    async def async_send(self, service: str, title: str, text: str, tag: str | None = None,
+                         actions: list[dict] | None = None) -> bool:
         service = service.removeprefix("notify.")
         if not self.hass.services.has_service("notify", service):
             _LOGGER.warning("SmartHeat: Benachrichtigungsdienst notify.%s nicht gefunden", service)
             return False
         data = {"title": title, "message": text}
         if service.startswith("mobile_app_"):
-            data["data"] = {"group": "smartheat", **({"tag": tag} if tag else {})}
+            data["data"] = {"group": "smartheat", **({"tag": tag} if tag else {}),
+                            **({"actions": actions} if actions else {})}
         try:
             await self.hass.services.async_call("notify", service, data, blocking=False)
             return True

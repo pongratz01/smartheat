@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -27,6 +27,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_save_settings, ws_override, ws_preview_device, ws_push_device, ws_device_entities,
         ws_notify_test, ws_exercise, ws_health, ws_report_preview, ws_notify_info,
         ws_suggestions, ws_suggestion_apply, ws_export, ws_import, ws_dismiss_drop,
+        ws_guest, ws_cost_split,
     ):
         websocket_api.async_register_command(hass, cmd)
 
@@ -236,6 +237,25 @@ async def ws_save_settings(hass, connection, msg):
         clean.pop("manual_override")
     await _mgr(hass).async_save_settings(clean)
     connection.send_result(msg["id"], _mgr(hass).store.settings)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "smartheat/guest",
+    vol.Optional("hours"): vol.Any(None, vol.Coerce(float)),
+})
+@websocket_api.async_response
+async def ws_guest(hass, connection, msg):
+    await _mgr(hass).async_set_guest(msg.get("hours"))
+    connection.send_result(msg["id"], _mgr(hass).house_status())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "smartheat/cost_split",
+    vol.Optional("days", default=30): vol.All(vol.Coerce(int), vol.Range(min=1, max=365)),
+})
+@callback
+def ws_cost_split(hass, connection, msg):
+    connection.send_result(msg["id"], _mgr(hass).cost_split(msg["days"]))
 
 
 @websocket_api.websocket_command({

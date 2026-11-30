@@ -341,3 +341,35 @@ def test_return_detection_delivery_round():
     assert run([3.0, 2.2, 1.5, 0.9], predict=False) is not None          # within 1 km
     # wobbling in the middle of an approach breaks "steady"
     assert run([16.0, 14.5, 15.5, 13.0, 11.5, 10.0]) is None
+
+
+def test_ac_decisions_and_costs():
+    from custom_components.smartheat.ac import UnitInputs, cop_at, decide_unit, heat_cost_ac, heat_cost_oil
+    assert abs(cop_at(7) - 3.2) < 1e-9 and cop_at(-30) == 1.5
+    assert abs(heat_cost_oil(1.10) - 0.1294) < 0.001           # 1,10 €/l, 85 %
+    assert heat_cost_ac(0.30, 7) < heat_cost_oil(1.10)          # mild: AC cheaper
+    assert heat_cost_ac(0.30, -10) > heat_cost_oil(1.10)        # very cold: oil cheaper
+    base = dict(heating_season=True, avg_cur=19.0, avg_target=21.0, window_open=False, someone_home=True)
+    # radiators cannot keep up -> help, but only after the minimum time
+    assert decide_unit(UnitInputs(**base)).mode is None
+    d = decide_unit(UnitInputs(**base, gap_long_enough=True))
+    assert (d.mode, d.target, d.reason) == ("heat", 21.0, "support")
+    # keeps helping until nearly there, then stops
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.7}, running="heat:support")).reason == "support"
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.9}, running="heat:support")).mode is None
+    # cheaper than oil -> heats as main source (only with someone at home)
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.8}, heat_mode="cheaper", cheaper=True)).reason == "cheaper"
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.8, "someone_home": False}, heat_mode="cheaper", cheaper=True)).mode is None
+    # solar first, with boost
+    assert decide_unit(UnitInputs(**base, pv_on=True)).target == 22.0
+    # too cold outside, window open
+    assert decide_unit(UnitInputs(**base, gap_long_enough=True, outdoor=-20)).mode is None
+    assert decide_unit(UnitInputs(**{**base, "window_open": True}, gap_long_enough=True)).mode is None
+    # summer: cooling
+    summer = dict(heating_season=False, avg_cur=26.0, avg_target=None, window_open=False, someone_home=True, cool_enabled=True)
+    assert decide_unit(UnitInputs(**summer)).mode == "cool"
+    assert decide_unit(UnitInputs(**{**summer, "avg_cur": 24.8})).mode is None                 # below start
+    assert decide_unit(UnitInputs(**{**summer, "avg_cur": 23.8}, running="cool")).mode == "cool"   # hysteresis
+    assert decide_unit(UnitInputs(**{**summer, "someone_home": False})).mode is None
+    assert decide_unit(UnitInputs(**{**summer, "someone_home": False}, pv_on=True)).reason == "cool_pv"
+    assert decide_unit(UnitInputs(**summer, cool_allowed_now=False)).mode is None

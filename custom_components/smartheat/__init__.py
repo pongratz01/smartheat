@@ -26,6 +26,7 @@ from .const import (
 )
 from .house_energy import EnergyTracker, PvController, StorageMonitor
 from .notify import Notifier
+from .ac_control import AcController
 from .links import normalize_links, target_conflicts, window_group
 from .outlook import WET, aggregate_hourly, daily_outlook, season_advice
 from .presence import at_home_by_gps, ReturnEstimate, Track, distance_km, estimate_return
@@ -54,6 +55,7 @@ class SmartHeatManager:
         self.notifier = Notifier(hass, self)
         self.energy = EnergyTracker(hass, self)
         self.pv = PvController(hass, self)
+        self.ac = AcController(hass, self)
         self.storage = StorageMonitor(hass, self)
         self._forecast_at: datetime | None = None
         self.sunny_hours: set[int] = set()
@@ -810,6 +812,7 @@ class SmartHeatManager:
             "sunny_today": sorted(self.sunny_hours),
             "outlook": self.outlook,
             "tado": self.tado_status(),
+            "ac": self.ac.status() if self.store.settings.get("ac_units") else None,
             "guest_until": (g.isoformat() if (g := self.guest_until()) and g.year - dt_util.now().year < 1 else
                             ("helper" if g else None)),
             "links": self.links,
@@ -880,6 +883,7 @@ class SmartHeatManager:
         await self.async_update_forecast(now)        # cached, refreshes every 60 minutes
         await self._check_exercise(now)
         await self.pv.async_tick(now)
+        await self.ac.async_tick(now)
         self.energy.tick(now, self.pv.rod_on(), bool(self.store.runtime.get("rod_by_pv")) and self.pv.rod_on(),
                          sum(1 for c in self.pv.state.on if c.startswith("ac:")))
         for room in list(self.rooms.values()):

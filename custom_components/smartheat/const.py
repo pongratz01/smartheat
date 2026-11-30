@@ -127,6 +127,20 @@ DEFAULT_SETTINGS = {
     "pv_trv_reduce": 2.0,          # lower radiator thermostats while the AC heats with PV
     "pv_ac_boost": 1.0,            # AC may heat this much above the schedule with PV
     "ac_power_default": 900,
+    # air conditioners per floor / room group (heat pumps): [{id, entity, name, rooms, heat_mode, cool, pv, power}]
+    "ac_units": [],
+    "ac_support_gap": 1.5,         # rooms this far below target ...
+    "ac_support_minutes": 20,      # ... for this long -> the AC helps the radiators
+    "ac_min_outdoor": -15.0,       # no AC heating below this outdoor temperature
+    "ac_cop7": 3.2,                # efficiency of the AC at +7 °C (gets lower when colder)
+    "boiler_efficiency": 0.85,
+    "power_price": 0.30,           # €/kWh electricity
+    "power_price_entity": "",      # optional sensor with the current price (€/kWh)
+    "ac_cool_enabled": True,       # cool outside the heating season
+    "ac_cool_start": 25.5,         # start cooling above this average room temperature
+    "ac_cool_target": 24.0,
+    "ac_cool_pv": True,            # with solar surplus also pre-cool when nobody is home
+    "ac_cool_night": True,         # allow cooling 22–6 h
     # heating profiles
     "profiles": ["Normal"],
     "active_profile": "Normal",

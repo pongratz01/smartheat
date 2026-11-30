@@ -478,7 +478,8 @@ class RoomController:
             season_off=not self.manager.season_active(),
             exercise=self.manager.exercise_active(now) and bool(self.thermostat_ids),
             exercise_temp=35.0,
-            pv_reduce=float(self.settings["pv_trv_reduce"]) if self.manager.pv.ac_active(self.area_id) else 0.0,
+            pv_reduce=float(self.settings["pv_trv_reduce"])
+            if self.manager.pv.ac_active(self.area_id) or self.manager.ac.reduces_radiators(self.area_id) else 0.0,
             sun_reduce=(
                 float(self.settings["sun_reduce"])
                 if self.cfg.get("sunny") and self.manager.sunny_now(now) else 0.0
@@ -845,6 +846,14 @@ class RoomController:
             b["rate"] = round(rate if b["n"] == 0 else 0.7 * b["rate"] + 0.3 * rate, 2)
             b["n"] += 1
             _LOGGER.debug("%s learned heat rate %.2f °C/h", self.area_id, rate)
+
+    def _ac_unit_status(self) -> dict | None:
+        for unit in self.manager.ac.units():
+            if self.area_id in unit["rooms"]:
+                d = self.manager.ac.decisions.get(unit["id"]) or {}
+                return {"id": unit["id"], "name": unit["name"], "reason": d.get("reason"), "mode": d.get("mode"),
+                        "target": d.get("target")}
+        return None
 
     # ---- what SmartHeat did in this room and why (shown in the panel)
     def _log_decision(self, now: datetime) -> None:
@@ -1353,6 +1362,7 @@ class RoomController:
             "co2": self.co2,
             "co2_entities": self.co2_entities,
             "pv_ac": self.manager.pv.ac_active(self.area_id),
+            "ac_unit": self._ac_unit_status(),
             "profile": self.manager.active_profile(),
             "drop_until": self._drop_until.isoformat() if self.drop_active() else None,
             "today": {k: v for k, v in self._counters(dt_util.now()).items() if k != "date"},

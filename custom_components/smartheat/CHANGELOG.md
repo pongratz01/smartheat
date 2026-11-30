@@ -1,5 +1,11 @@
 # SmartHeat – Änderungen
 
+## 0.16.0
+- **Klimaanlagen pro Stockwerk** (Einstellungen → Klimaanlagen): Eine Anlage versorgt mehrere Räume, SmartHeat nimmt deren Durchschnittstemperatur.
+- **Heizen auch ohne Sonnenstrom:** „mithelfen, wenn die Heizkörper es nicht schaffen“ (z. B. bei großer Kälte oder nach der Nachtabsenkung) oder „heizen, wenn günstiger als Öl“ – SmartHeat vergleicht laufend Strom- und Ölpreis mit der Effizienz bei der aktuellen Außentemperatur. Die Heizkörper gehen dann zurück.
+- **Kühlen im Sommer:** Ist die Heizsaison aus, kühlt die Anlage ab einer einstellbaren Temperatur – wenn jemand zu Hause ist, mit Sonnenstrom auch vorab. Offene Fenster stoppen sie, nachts optional nicht.
+- Wer die Klimaanlage selbst bedient, hat Vorrang: SmartHeat hält sich dann 3 Stunden raus.
+
 ## 0.15.0
 - **Knöpfe in den Benachrichtigungen:** direkt am Handy antworten – „Kein Fenster offen“, „Doch jemand da“, „Komme nicht heim“, „Heizsaison einschalten/beenden“.
 - **Gäste-Modus:** „Gäste da?“ auf der Startseite (bis morgen 8 Uhr), optional über einen eigenen Schalter oder die Aktion `smartheat.guest_mode`. Dann wird nicht abgesenkt, auch wenn von euch niemand da ist.

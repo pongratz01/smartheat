@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -222,6 +222,9 @@ async def ws_save_settings(hass, connection, msg):
             str(k): str(v) for k, v in dict(msg["settings"]["notify_person_map"]).items()
             if v in ("", "-") or str(v).startswith("person.")
         }
+    if "ac_units" in clean:
+        from .ac_control import normalize_units  # noqa: PLC0415
+        clean["ac_units"] = normalize_units(clean["ac_units"])
     if "room_links" in clean:
         from .links import normalize_links  # noqa: PLC0415
         clean["room_links"] = normalize_links(clean["room_links"])

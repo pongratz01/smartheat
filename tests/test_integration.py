@@ -1172,3 +1172,93 @@ async def test_guest_mode_notification_buttons_cost_split(hass, setup, freezer):
 
     split = mgr.cost_split(7)
     assert split["rooms"][0]["area_id"] == area.id and split["days"] == 7
+
+
+async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
+    """One AC for the ground floor: helps heating, heats when cheaper, cools in summer."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    reg = er.async_get(hass)
+    t = reg.async_get_or_create("sensor", "test", "eg_t", suggested_object_id="eg_raum")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+
+    def room_temp(v):
+        hass.states.async_set("sensor.eg_raum", str(v), {"device_class": "temperature", "unit_of_measurement": "°C"})
+
+    ac = {"state": "off", "temperature": 22.0}
+    ac_calls = []
+
+    def ac_state():
+        hass.states.async_set("climate.klima_eg", ac["state"], {
+            "hvac_modes": ["off", "heat", "cool", "fan_only"], "temperature": ac["temperature"], "friendly_name": "Klima EG"})
+
+    async def ac_svc(call):
+        ac_calls.append((call.service, dict(call.data)))
+        if call.service == "set_hvac_mode":
+            ac["state"] = call.data["hvac_mode"]
+        else:
+            ac["temperature"] = call.data["temperature"]
+        ac_state()
+
+    hass.services.async_register("climate", "set_hvac_mode", ac_svc)
+    hass.services.async_register("climate", "set_temperature", ac_svc)
+    ac_state()
+    room_temp(19.0)
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "night_setback": {"enabled": False},
+        "overshoot_protect": False}), push_schedule=False)
+    from custom_components.smartheat.ac_control import normalize_units
+    await mgr.async_save_settings({"ac_units": normalize_units([{"entity": "climate.klima_eg", "name": "Klima EG",
+                                                                 "rooms": [area.id], "heat_mode": "support"}]),
+                                   "ac_support_minutes": 10, "presence_enabled": False})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # 2 °C below target: after 10 min the AC helps
+    await tick(5)
+    assert ac["state"] == "off"
+    await tick(7)
+    assert ac["state"] == "heat" and ac["temperature"] == 21.0
+    assert room.status()["ac_unit"]["reason"] == "support"
+    assert mgr.house_status()["ac"]["units"][0]["reason"] == "support"
+    room_temp(20.9)
+    await tick()
+    assert ac["state"] == "off"
+
+    # heat from the AC cheaper than oil (mild weather) -> AC is the main source, radiators lower
+    hass.states.async_set("sensor.aussen", "10", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    await mgr.async_save_settings({"ac_units": normalize_units([{"entity": "climate.klima_eg", "name": "Klima EG",
+                                                                 "rooms": [area.id], "heat_mode": "cheaper"}]),
+                                   "outdoor_entity": "sensor.aussen", "oil_price": 1.10, "power_price": 0.25})
+    await tick(2)
+    assert mgr.ac.costs()["cheaper"]
+    assert ac["state"] == "heat" and ac["temperature"] == 21.0
+    assert room.decision.reason == "pv" and room.decision.temp == 19.0
+    # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
+    ac["temperature"] = 23.0
+    ac_state()
+    await tick(3)
+    assert mgr.house_status()["ac"]["units"][0]["reason"] == "manual"
+    assert ac["temperature"] == 23.0 and room.decision.reason != "pv"
+    mgr.store.runtime["ac"].clear()
+    ac["state"] = "off"
+    ac_state()
+
+    # summer: heating season off -> cool above 25.5, stop when a window opens
+    hass.states.async_set("input_boolean.heizsaison", "off")
+    await mgr.async_save_settings({"season_entity": "input_boolean.heizsaison"})
+    room_temp(26.2)
+    await tick(2)
+    assert ac["state"] == "cool" and ac["temperature"] == 24.0
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await hass.async_block_till_done()
+    await tick(2)
+    assert ac["state"] == "off"
+    days = mgr.house_status()["ac"]["today"]
+    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0

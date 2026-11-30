@@ -6,6 +6,8 @@ const KIND_LABEL = { sonoff_trvzb: "Sonoff TRVZB", aqara_e1: "Aqara E1", tado: "
 const DEFAULT_DAY = [{ start: "00:00", temp: 17 }, { start: "06:00", temp: 21 }, { start: "22:00", temp: 17 }];
 const DEFAULT_SCHEDULE = () => Object.fromEntries(DAYS.map((d) => [d, DEFAULT_DAY.map((p) => ({ ...p }))]));
 const ICON = {
+  snow: '<path d="M12 2v20M4.9 6.5l14.2 11M4.9 17.5l14.2-11M9 4l3 2 3-2M9 20l3-2 3 2" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/>',
+  ac: '<path d="M3 6h18v7H3zM6 10h12M7 16c0 1.5-1 2-1 3M12 16c0 1.5-1 2-1 3M17 16c0 1.5-1 2-1 3" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/>',
   rain: '<path d="M6 14a4 4 0 0 1 .6-7.95A5.5 5.5 0 0 1 17.4 7 3.5 3.5 0 0 1 17.5 14H6zm1 2.5-1 3m5-3-1 3m5-3-1 3" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/>',
   search: '<path d="M10.5 4a6.5 6.5 0 0 1 5.2 10.4l4.4 4.4-1.4 1.4-4.4-4.4A6.5 6.5 0 1 1 10.5 4zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z"/>',
   flame: '<path d="M12 2c1 3.5-1.5 5.5-1.5 8a2.5 2.5 0 0 0 5 0c0-1-.3-2-.8-2.8C17.6 9 19 11.6 19 14.5A7 7 0 0 1 5 14.5C5 9.5 10 7 12 2z"/>',
@@ -36,7 +38,7 @@ const ICON = {
 const SETTINGS_TABS = [
   ["general", "Allgemein", "home"], ["rooms", "Räume", "split"], ["times", "Heizzeiten & Saison", "clock"],
   ["presence", "Anwesenheit & Urlaub", "person"], ["notify", "Benachrichtigungen", "bell"], ["sensors", "Sensor-Check", "alert"],
-  ["cabinet", "Heizöl & Speicher", "drop"], ["pv", "Sonnenstrom", "sun"], ["more", "Sprache & Sicherung", "menu"],
+  ["cabinet", "Heizöl & Speicher", "drop"], ["pv", "Sonnenstrom", "sun"], ["ac", "Klimaanlagen", "ac"], ["more", "Sprache & Sicherung", "menu"],
 ];
 const icon = (name, size = 18) => `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" aria-hidden="true">${ICON[name] || ""}</svg>`;
 
@@ -423,15 +425,20 @@ class SmartHeatPanel extends HTMLElement {
       case "disabled": return { ico: "pause", cls: "", say: "Wird nicht von SmartHeat geregelt", sub: "" };
       case "vacation": return { ico: "suitcase", cls: "cool", say: s.hvac === "off" ? "Urlaub – Heizung aus" : `Urlaub – ${deg(s.target)}`, sub: s.until ? `Bis ${until} Uhr – rechtzeitig warm zur Rückkehr` : "" };
       case "away": return { ico: "person", cls: "cool", say: `Niemand zu Hause – ${deg(s.target)}`, sub: "Heizt wieder, sobald jemand heimkommt" };
-      case "season_off": return { ico: "pause", cls: "", say: "Heizpause – außerhalb der Heizsaison", sub: "Fenster werden ignoriert, Lüftungs- und Schimmelhinweise bleiben aktiv" };
+      case "pv": { const u = s.ac_unit || {}; const cheap = u.reason === "cheaper";
+        return { ico: cheap ? "flame" : "sun", cls: "heat", say: cheap ? `${u.name || "Klimaanlage"} heizt – günstiger als Öl` : `Sonnenstrom heizt mit der ${u.name || "Klimaanlage"}`, sub: `Heizkörper solange auf ${deg(s.target)}` }; }
+      case "season_off": if (s.ac_unit && s.ac_unit.mode === "cool") return { ico: "snow", cls: "cool", say: `${s.ac_unit.name} kühlt auf ${deg(s.ac_unit.target)}`, sub: s.ac_unit.reason === "cool_pv" ? "Mit Sonnenstrom – auch wenn niemand da ist" : "Heizpause – außerhalb der Heizsaison" };
+        return { ico: "pause", cls: "", say: "Heizpause – außerhalb der Heizsaison", sub: "Fenster werden ignoriert, Lüftungs- und Schimmelhinweise bleiben aktiv" };
       case "exercise": return { ico: "rise", cls: "heat", say: "Ventilschutz läuft", sub: "Das Ventil öffnet kurz ganz und schließt dann wieder" };
-      case "summer": return { ico: "sun", cls: "warnc", say: "Sommerpause – draußen ist es warm genug", sub: "Heizt wieder, wenn es kühler wird" };
+      case "summer": if (s.ac_unit && s.ac_unit.mode === "cool") return { ico: "snow", cls: "cool", say: `${s.ac_unit.name} kühlt auf ${deg(s.ac_unit.target)}`, sub: "Sommerpause – die Heizung ist aus" };
+        return { ico: "sun", cls: "warnc", say: "Sommerpause – draußen ist es warm genug", sub: "Heizt wieder, wenn es kühler wird" };
       case "override": if (s.override && s.override.boost) return { ico: "flame", cls: "heat", say: `Boost auf ${deg(s.target)}`, sub: `Bis ${until} Uhr, dann wieder nach Plan` };
         return { ico: "hand", cls: "heat", say: `Von Hand auf ${deg(s.target)} gestellt`, sub: s.until ? `Bis ${until} Uhr, dann wieder nach Plan` : "Bleibt so, bis du zum Plan zurückkehrst" };
       case "preheat": return { ico: "rise", cls: "heat", say: `Heizt schon vor auf ${deg(s.target)}`, sub: `Damit es ${dayWord(s.until)}um ${hhmm(s.until)} Uhr warm ist` };
       case "night": return { ico: "moon", cls: "cool", say: `Nachtruhe bei ${deg(s.target)}`, sub: nextTxt };
       default:
         if (s.overshoot && s.overshoot.braking && s.current_temperature != null && s.current_temperature < s.target) return { ico: "leaf", cls: "ok", say: `Fast warm – Ventil schon zu`, sub: `Der Heizkörper heizt noch nach und bringt den Raum auf ${deg(s.target)}` };
+        if (s.ac_unit && s.ac_unit.reason === "support" && !reached) return { ico: "flame", cls: "heat", say: `Heizt auf ${deg(s.target)} – ${s.ac_unit.name} hilft mit`, sub: "Die Heizkörper allein schaffen es gerade nicht schnell genug" };
         if (s.heating && !reached) return { ico: "flame", cls: "heat", say: `Heizt auf ${deg(s.target)}`, sub: nextTxt };
         return { ico: "leaf", cls: "ok", say: reached ? `Angenehm – ${deg(s.target)} gewünscht` : `Ziel ${deg(s.target)}`, sub: nextTxt };
     }
@@ -530,6 +537,66 @@ class SmartHeatPanel extends HTMLElement {
     </div>`;
   }
 
+  _acSettings() {
+    const s = this.config.settings; const h = this.status.house || {}; const acs = h.ac || {};
+    const units = s.ac_units || [];
+    const rooms = Object.keys(this.config.rooms).sort((a, b) => this.area(a).name.localeCompare(this.area(b).name, "de"));
+    const floors = (h.floors || []).filter((f) => f.floor_id);
+    const climates = Object.keys(this.hass.states).filter((e) => e.startsWith("climate.") && ((this.hass.states[e].attributes.hvac_modes || []).includes("cool") || (this.hass.states[e].attributes.hvac_modes || []).includes("fan_only"))).sort();
+    const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${s[k] ?? ""}" ${attrs}> ${unit}</span>`;
+    const sw = (k, label, help) => `<span class="lbl">${label}<small>${help}</small></span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] !== false ? "checked" : ""}><span></span></label>`;
+    const status = (u) => { const x = (acs.units || []).find((y) => y.id === u.id); if (!x) return "";
+      const what = { pv: "heizt mit Sonnenstrom", cheaper: "heizt – günstiger als Öl", support: "hilft den Heizkörpern", cool: "kühlt", cool_pv: "kühlt mit Sonnenstrom", manual: "wird gerade von Hand bedient – SmartHeat hält sich raus" }[x.reason];
+      return `<p class="sub" style="margin:8px 0 0">${x.avg != null ? `Räume im Schnitt ${deg(x.avg)}${x.avg_target != null ? `, Ziel ${deg(x.avg_target)}` : ""} · ` : ""}${what ? `<b>${what}</b>${x.target != null ? ` (${deg(x.target)})` : ""}` : "aus – gerade nicht nötig"}${x.window ? " · Fenster offen" : ""}${x.error ? ` · ${esc(x.error)}` : ""}</p>`; };
+    const unitCard = (u, i) => `<div class="therm" style="padding:14px 0;border-bottom:1px solid var(--line)">
+      <div class="rows">
+        <span class="lbl">Gerät</span><select data-act="acu" data-i="${i}" data-k="entity">${climates.map((e) => `<option value="${esc(e)}" ${u.entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}${climates.includes(u.entity) ? "" : `<option selected value="${esc(u.entity)}">${esc(u.entity)}</option>`}</select>
+        <span class="lbl">Name</span><input type="text" data-act="acu" data-i="${i}" data-k="name" value="${esc(u.name || "")}" placeholder="z. B. Klima Erdgeschoss">
+        <span class="lbl">Räume<small>SmartHeat nimmt den Durchschnitt dieser Räume.${floors.length ? " Schnell wählen:" : ""} ${floors.map((f) => `<button class="pill" data-act="acufloor" data-i="${i}" data-floor="${esc(f.floor_id)}">${esc(f.name)}</button>`).join(" ")}</small></span>
+        <span class="checks" style="margin:0">${rooms.map((r) => `<label class="tg"><input type="checkbox" data-act="acuroom" data-i="${i}" data-r="${esc(r)}" ${(u.rooms || []).includes(r) ? "checked" : ""}> ${esc(this.area(r).name)}</label>`).join("")}</span>
+        <span class="lbl">Heizen<small>Wann die Klimaanlage in der Heizsaison mitheizt (Sonnenstrom extra unten).</small></span>
+        <select data-act="acu" data-i="${i}" data-k="heat_mode">
+          <option value="off" ${u.heat_mode === "off" ? "selected" : ""}>nur mit Sonnenstrom</option>
+          <option value="support" ${u.heat_mode === "support" || !u.heat_mode ? "selected" : ""}>mithelfen, wenn die Heizkörper es nicht schaffen</option>
+          <option value="cheaper" ${u.heat_mode === "cheaper" ? "selected" : ""}>heizen, wenn günstiger als Öl – sonst mithelfen</option></select>
+        <span class="lbl">Kühlen<small>Außerhalb der Heizsaison, wenn es zu warm wird</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="cool" ${u.cool !== false ? "checked" : ""}><span></span></label>
+        <span class="lbl">Sonnenstrom nutzen<small>Bei Überschuss heizen bzw. vorkühlen</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="pv" ${u.pv !== false ? "checked" : ""}><span></span></label>
+        <span class="lbl">Leistung<small>Für Sonnenstrom und Kosten</small></span><span><input type="number" min="200" max="5000" step="50" data-act="acu" data-i="${i}" data-k="power" value="${u.power || 900}"> W</span>
+      </div>${status(u)}
+      <div style="text-align:right;margin-top:8px"><button class="btn ghost" data-act="acudel" data-i="${i}">Entfernen</button></div></div>`;
+    const c = acs.costs || {};
+    return `<div class="card"><span class="h2">Klimaanlagen</span>
+      <p class="hint">Eine Klimaanlage für mehrere Räume (z. B. ein Stockwerk): SmartHeat nimmt den Durchschnitt dieser Räume. Im Winter heizt sie mit – bei Sonnenstrom, wenn sie günstiger als Öl ist, oder wenn die Heizkörper es nicht schaffen. Im Sommer (Heizsaison aus) kühlt sie. Bedient jemand die Anlage selbst, hält sich SmartHeat 3 Stunden raus.</p>
+      ${units.map(unitCard).join("") || `<p class="sub">Noch keine Klimaanlage eingetragen.</p>`}
+      <button class="btn" style="margin-top:12px" data-act="acuadd" ${climates.length ? "" : "disabled"}>Klimaanlage hinzufügen</button>${climates.length ? "" : `<span class="sub" style="margin-left:8px">Kein Gerät mit Kühlbetrieb gefunden.</span>`}
+    </div>
+    ${units.length ? `<div class="card"><span class="h2">Heizen mit der Klimaanlage</span>
+      ${c.oil != null && c.ac != null ? `<p class="sub">Gerade (${h.outdoor_temp != null ? deg(h.outdoor_temp) + " draußen" : "ohne Außentemperatur"}): Wärme aus Öl ≈ <b>${num(c.oil * 100)} ct/kWh</b>, aus der Klimaanlage ≈ <b>${num(c.ac * 100)} ct/kWh</b> → ${c.cheaper ? "<b>Klimaanlage günstiger</b>" : "Öl günstiger oder gleich"}.</p>` : ""}
+      <div class="rows">
+        ${n("ac_support_gap", "Mithelfen, wenn die Räume so weit unter dem Ziel sind", "Im Schnitt", "°C", 'step="0.5" min="0.5" max="5"')}
+        ${n("ac_support_minutes", "… und das so lange", "", "Minuten", 'min="0" max="180" step="5"')}
+        ${n("ac_min_outdoor", "Nicht heizen unter", "Darunter arbeitet die Klimaanlage kaum noch wirtschaftlich", "°C draußen", 'step="1" min="-25" max="10"')}
+        ${n("power_price", "Strompreis", "", "€/kWh", 'step="0.01" min="0" max="2"')}
+        <span class="lbl">Strompreis aus Sensor<small>Optional, z. B. bei dynamischem Tarif</small></span><select data-act="gset" data-k="power_price_entity"><option value="">keiner</option>${Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.")).sort().map((e) => `<option value="${esc(e)}" ${s.power_price_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
+        ${n("ac_cop7", "Effizienz der Klimaanlage bei +7 °C (COP)", "Steht im Datenblatt (SCOP/COP), sonst 3,2 lassen. Bei Kälte rechnet SmartHeat weniger.", "", 'step="0.1" min="1.5" max="6"')}
+        ${n("boiler_efficiency", "Wirkungsgrad des Ölkessels", "0,85 für einen älteren Kessel", "", 'step="0.01" min="0.5" max="1.05"')}
+      </div></div>
+    <div class="card"><span class="h2">Kühlen</span>
+      <p class="hint">Nur wenn die Heizsaison aus ist (Schalter oder Sommerpause).</p>
+      <div class="rows">
+        ${sw("ac_cool_enabled", "Mit den Klimaanlagen kühlen", "")}
+        ${n("ac_cool_start", "Kühlen ab", "Durchschnitt der Räume", "°C", 'step="0.5" min="20" max="32"')}
+        ${n("ac_cool_target", "Kühlen auf", "", "°C", 'step="0.5" min="18" max="30"')}
+        ${sw("ac_cool_pv", "Mit Sonnenstrom vorkühlen", "Auch wenn niemand zu Hause ist")}
+        ${sw("ac_cool_night", "Nachts kühlen (22–6 Uhr)", "Ausschalten, wenn die Anlage im Schlafzimmer stört")}
+      </div></div>` : ""}`;
+  }
+
+  async _saveUnits(units) {
+    this.config.settings = await this.ws("smartheat/settings/save", { settings: { ac_units: units } });
+    this.render();
+  }
+
   _linksSettings() {
     const links = this.config.settings.room_links || [];
     const rooms = Object.keys(this.config.rooms).sort((a, b) => this.area(a).name.localeCompare(this.area(b).name, "de"));
@@ -566,6 +633,11 @@ class SmartHeatPanel extends HTMLElement {
     if (h.presence === "away") chips.push(`<span class="chip">${icon("person")} Niemand zu Hause – abgesenkt</span>`);
     else if (h.presence === "returning" && h.returning) chips.push(`<span class="chip heat">${icon("car")} ${esc(h.returning.name)} kommt heim${h.returning.eta ? ` (ca. ${h.returning.eta} min)` : ""}</span>`);
     else if (h.presence === "home" && h.persons) { const home = h.persons.filter((p) => p.home).map((p) => p.name); if (home.length) chips.push(`<span class="chip">${icon("person")} Zu Hause: ${esc(home.join(", "))}</span>`); }
+    for (const u of ((h.ac || {}).units || [])) {
+      if (!["pv", "cheaper", "support", "cool", "cool_pv"].includes(u.reason)) continue;
+      const w = { pv: "heizt mit Sonnenstrom", cheaper: "heizt (günstiger als Öl)", support: "hilft beim Heizen", cool: "kühlt", cool_pv: "kühlt mit Sonnenstrom" }[u.reason];
+      chips.push(`<span class="chip ${u.mode === "cool" ? "cool" : "heat"}">${icon(u.mode === "cool" ? "snow" : "ac")} ${esc(u.name)} ${w}${u.target != null ? ` · ${deg(u.target)}` : ""}</span>`);
+    }
     if (this.config.settings.presence_enabled) {
       if (h.guest_until) chips.push(`<span class="chip heat">${icon("person")} Gäste da${h.guest_until !== "helper" ? ` bis ${new Date(h.guest_until).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : ""}${h.guest_until !== "helper" ? ` <button class="x" data-act="guest" data-h="0" title="Gäste-Modus beenden">✕</button>` : ""}</span>`);
       else chips.push(`<button class="chip" data-act="guest" data-h="-1" title="Nicht absenken, auch wenn von euch niemand da ist – bis morgen 8 Uhr">${icon("person")} Gäste da?</button>`);
@@ -930,6 +1002,7 @@ class SmartHeatPanel extends HTMLElement {
       .filter((c) => !used.has(c.entity_id) && (c.here || c.entity_id === d.ac_entity));
     const s = this.config.settings;
     return `<div class="card"><span class="h2">Klimaanlage mit Sonnenstrom</span>
+      <p class="hint">Versorgt eine Klimaanlage mehrere Räume (z. B. ein Stockwerk), richte sie besser unter Einstellungen → Klimaanlagen ein – dort kann sie auch ohne Sonnenstrom heizen und im Sommer kühlen. </p>
       <p class="hint">Bei PV-Überschuss heizt die Klimaanlage (Wärmepumpe) den Raum bis ${num(s.pv_ac_boost)} °C über die Heizzeit. Die Heizkörper-Thermostate gehen solange ${num(s.pv_trv_reduce)} °C runter – das spart Öl.${s.pv_enabled ? "" : " (Unter Einstellungen → Energie & PV einschalten.)"}</p>
       <div class="rows"><span class="lbl">Klimaanlage</span><select data-act="rset" data-k="ac_entity"><option value="">keine</option>${acs.map((c) => `<option value="${esc(c.entity_id)}" ${d.ac_entity === c.entity_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
       ${d.ac_entity ? `<span class="lbl">Mit Sonnenstrom heizen</span><label class="switch"><input type="checkbox" data-act="rbool" data-k="ac_pv" ${d.ac_pv !== false ? "checked" : ""}><span></span></label>
@@ -1215,6 +1288,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       sensors: () => this._healthSettings(),
       cabinet: () => this._energySettings("cabinet"),
       pv: () => this._energySettings("pv"),
+      ac: () => this._acSettings(),
       more: () => `${this._assistBackupSettings()}<div class="card"><details><summary>Für Fortgeschrittene</summary><div class="rows">
         <span class="lbl">Zigbee2MQTT Basis-Topic<small>Standard: zigbee2mqtt</small></span><input type="text" data-act="gset" data-k="z2m_base_topic" value="${esc(s.z2m_base_topic)}">
         ${n("cloud_min_interval", "Mindestabstand für Tado-Befehle", "Schont das tägliche Tado-Limit", "Sekunden", 'min="0" step="30"')}
@@ -1771,6 +1845,16 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           if (!en || new Date(en) <= new Date(st)) { this.toast("Bitte angeben, wann ihr zurückkommt (nach dem Beginn)."); break; }
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { vacation_start: new Date(st).toISOString(), vacation_end: new Date(en).toISOString() } });
           this.render(); this.toast("Urlaub gespeichert."); break; }
+        case "acuadd": { const climates = Object.keys(this.hass.states).filter((e) => e.startsWith("climate.") && (this.hass.states[e].attributes.hvac_modes || []).some((m) => m === "cool" || m === "fan_only"));
+          const used = (this.config.settings.ac_units || []).map((u) => u.entity); const e = climates.find((x) => !used.includes(x)) || climates[0];
+          await this._saveUnits([...(this.config.settings.ac_units || []), { entity: e, name: this.name(e), rooms: [], heat_mode: "support", cool: true, pv: true, power: 900 }]); break; }
+        case "acudel": { const u = [...(this.config.settings.ac_units || [])]; u.splice(Number(el.dataset.i), 1); await this._saveUnits(u); break; }
+        case "acu": { const u = (this.config.settings.ac_units || []).map((x) => ({ ...x })); const x = u[Number(el.dataset.i)]; const k = el.dataset.k;
+          x[k] = el.type === "checkbox" ? el.checked : k === "power" ? Number(el.value) : el.value; await this._saveUnits(u); break; }
+        case "acuroom": { const u = (this.config.settings.ac_units || []).map((x) => ({ ...x, rooms: [...(x.rooms || [])] })); const x = u[Number(el.dataset.i)];
+          x.rooms = el.checked ? [...new Set([...x.rooms, el.dataset.r])] : x.rooms.filter((r) => r !== el.dataset.r); await this._saveUnits(u); break; }
+        case "acufloor": { const f = (this.status.house.floors || []).find((y) => y.floor_id === el.dataset.floor); if (!f) break;
+          const u = (this.config.settings.ac_units || []).map((x) => ({ ...x })); u[Number(el.dataset.i)].rooms = [...f.rooms]; await this._saveUnits(u); break; }
         case "linknew": this.st.newLink = { ...(this.st.newLink || {}), [el.dataset.k]: el.value }; this.render(); break;
         case "linkadd": { const nl = this.st.newLink || {}; const links = [...(this.config.settings.room_links || []), { a: nl.a, b: nl.b, kind: nl.kind || "open", share_windows: (nl.kind || "open") === "open" }]; this.st.newLink = {}; await this._saveLinks(links); this.toast("Verbindung gespeichert."); break; }
         case "linkdel": { const links = [...(this.config.settings.room_links || [])]; links.splice(Number(el.dataset.i), 1); await this._saveLinks(links); break; }

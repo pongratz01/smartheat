@@ -310,10 +310,11 @@ class PvController:
             allowed = self.hass.states.get(s["rod_entity"]) is not None and self.manager.storage.rod_allowed()
             rod.append(Consumer("rod", float(s["rod_power"]), allowed, float(s["pv_min_on"]), float(s["pv_min_off"])))
         rooms: list[Consumer] = []
+        unit_entities = {u["entity"] for u in self.manager.ac.units()}
         for area_id, room in self.manager.rooms.items():
             ac = room.cfg.get("ac_entity")
-            if not ac or not room.cfg.get("ac_pv", True):
-                continue
+            if not ac or not room.cfg.get("ac_pv", True) or ac in unit_entities:
+                continue                  # an AC unit for several rooms is handled by the AC controller
             st = self.hass.states.get(ac)
             cid = f"ac:{area_id}"
             target = self.ac_target(room)
@@ -326,6 +327,15 @@ class PvController:
             )
             rooms.append(Consumer(cid, float(room.cfg.get("ac_power") or s["ac_power_default"]), allowed,
                                   float(s["pv_min_on"]), float(s["pv_min_off"])))
+        for unit in self.manager.ac.units():
+            if not unit["pv"]:
+                continue
+            cid = f"acu:{unit['id']}"
+            st = self.hass.states.get(unit["entity"])
+            free = st is not None and st.state not in ("unavailable", "unknown") and (
+                st.state == "off" or cid in self.state.on or (self.manager.ac.rt.get(unit["id"]) or {}).get("running"))
+            allowed = bool(free and self.manager.ac.pv_allowed(unit) and not self.manager.vacation_until())
+            rooms.append(Consumer(cid, unit["power"], allowed, float(s["pv_min_on"]), float(s["pv_min_off"])))
         return rod + rooms if s.get("pv_priority", "rod_first") == "rod_first" else rooms + rod
 
     async def async_tick(self, now: datetime) -> None:
@@ -368,6 +378,9 @@ class PvController:
         if cid == "rod":
             await self._call("homeassistant", "turn_on" if on else "turn_off", {"entity_id": s["rod_entity"]})
             self.manager.store.runtime["rod_by_pv"] = on
+        elif cid.startswith("acu:"):
+            # the AC controller sends the commands in the same minute
+            pass
         elif cid.startswith("ac:"):
             room = self.manager.rooms.get(cid[3:])
             ac = room.cfg.get("ac_entity") if room else None

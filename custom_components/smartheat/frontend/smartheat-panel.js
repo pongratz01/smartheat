@@ -683,7 +683,7 @@ class SmartHeatPanel extends HTMLElement {
     for (const [id, s] of Object.entries(this.status.rooms)) {
       const n = this.area(id).name;
       if (s.mould && s.mould.level === "high") notes.push(["bad", "alert", `Schimmelgefahr im Raum ${n}`, `An kalten Wandstellen liegt die Feuchte bei etwa ${s.mould.surface_rh} %. ${s.ventilation && s.ventilation.recommended ? `Bitte ${s.ventilation.minutes} Minuten stoßlüften.` : "Etwas wärmer heizen hilft."}`, id]);
-      else if (s.ventilation && s.ventilation.recommended && !s.window_raw_open) notes.push([s.ventilation.level === "urgent" ? "warn" : "blue", "window", `${n}: Lüften empfohlen`, s.ventilation.reason, id]);
+      else if (s.ventilation && s.ventilation.recommended && !s.window_raw_open && !s.ventilation.rest_until) notes.push([s.ventilation.level === "urgent" ? "warn" : "blue", "window", `${n}: Lüften empfohlen`, s.ventilation.reason, id]);
       if (s.window_raw_open && s.window_raw_open_since) {
         const mins = (Date.now() - new Date(s.window_raw_open_since)) / 6e4; const need = s.ventilation && s.ventilation.minutes ? s.ventilation.minutes : 10;
         if (mins >= need) notes.push(["sage", "check", `${n}: Genug gelüftet`, `Das Fenster ist seit ${minutesText(mins)} offen – du kannst es wieder schließen.`, id]);
@@ -879,7 +879,11 @@ class SmartHeatPanel extends HTMLElement {
     if (!s) return `<div class="card">Nach dem Einrichten erscheinen hier Luftfeuchtigkeit und Lüftungsempfehlungen.</div>`;
     if (s.current_humidity == null) return `<div class="card"><span class="h2">Raumklima</span><p class="sub">In diesem Raum gibt es keinen Feuchtigkeitssensor. Unter „Einrichtung“ kannst du einen auswählen – viele Thermostate und Temperatursensoren messen die Luftfeuchtigkeit mit.</p></div>`;
     const v = s.ventilation || {}; const m = s.mould || {};
-    const adv = v.recommended ? [v.level === "urgent" ? "warn" : "blue", "window", "Lüften empfohlen", v.reason]
+    const hhmmL = (iso) => new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const adv = v.airing ? (v.airing.done ? ["sage", "check", "Genug gelüftet – Fenster schließen", v.airing.rh_after != null ? `Nach dem Aufwärmen etwa ${Math.round(v.airing.rh_after)} % Feuchte.` : ""]
+        : ["blue", "window", "Es wird gelüftet …", `SmartHeat prüft die Werte und sagt Bescheid, wenn es reicht (geplant etwa ${v.airing.planned} Minuten).${v.airing.rh_after != null ? ` Nach dem Aufwärmen gerade etwa ${Math.round(v.airing.rh_after)} %.` : ""}`])
+      : v.recommended && v.rest_until ? ["sage", "clock", "Gerade gelüftet – die Werte pendeln sich ein", `Wände und Möbel geben nach dem Lüften noch Feuchte ab. Die nächste Empfehlung kommt frühestens um ${hhmmL(v.rest_until)} Uhr.`]
+      : v.recommended ? [v.level === "urgent" ? "warn" : "blue", "window", "Lüften empfohlen", v.reason]
       : v.level === "useless" ? ["sage", "drop", "Lieber nicht lüften", v.reason] : ["sage", "check", "Alles im grünen Bereich", "Die Luftfeuchtigkeit ist angenehm."];
     const mouldTxt = { low: ["sage", "Gering", "Die Wände sind warm genug, Schimmel hat kaum eine Chance."], elevated: ["warn", "Erhöht", "An kalten Ecken und hinter Möbeln kann es auf Dauer feucht werden. Regelmäßig lüften."], high: ["bad", "Hoch", "An kalten Wandstellen wird es so feucht, dass Schimmel wachsen kann. Lüften und nicht zu kühl werden lassen."] }[m.level] || ["sage", "–", ""];
     const pos = Math.min(100, Math.max(0, s.current_humidity));
@@ -890,7 +894,7 @@ class SmartHeatPanel extends HTMLElement {
         <div style="flex:1;min-width:220px"><div class="meter"><i style="left:calc(${pos}% - 2px)"></i></div>
           <div style="display:flex;justify-content:space-between" class="hint"><span>trocken</span><span>angenehm</span><span>feucht</span></div></div></div>
       <div class="advice ${adv[0]}">${icon(adv[1], 22)}<div><b>${esc(adv[2])}</b><div>${esc(adv[3])}</div>
-        ${openMin != null ? `<div class="hint" style="margin-top:4px">Fenster offen seit ${minutesText(openMin)}${v.minutes ? ` – empfohlen sind ${v.minutes} Minuten` : ""}.</div>` : ""}</div></div>
+        ${openMin != null ? `<div class="hint" style="margin-top:4px">Fenster offen seit ${minutesText(openMin)}${v.minutes && !v.airing ? ` – empfohlen sind etwa ${v.minutes} Minuten` : ""}.</div>` : ""}</div></div>
       <div class="advice ${mouldTxt[0]}">${icon(m.level === "low" ? "leaf" : "alert", 22)}<div><b>Schimmelrisiko: ${mouldTxt[1]}</b><div>${esc(mouldTxt[2])}</div></div></div>
       <div class="kv">
         ${s.co2 != null ? `<div><div class="k">Luftqualität (CO₂)</div><div class="v ${s.co2 >= this.config.settings.co2_max ? "warnc" : ""}">${Math.round(s.co2)} ppm</div></div>` : ""}
@@ -1275,6 +1279,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       </div>` : ""}
 <div class="card"><span class="h2">Raumklima</span><div class="rows" style="margin-top:12px">
         ${n("humidity_max", "Lüften empfehlen ab", "Kann je Raum unter „Raumklima“ angepasst werden", "% Luftfeuchtigkeit", 'min="40" max="85"')}
+        ${n("ventilation_rest_hours", "Nach dem Lüften Ruhe für", "Feuchte aus Wänden und Möbeln braucht Zeit – so lange keine neue Lüften-Empfehlung im Raum", "Stunden", 'min="0.5" max="8" step="0.5"')}
+        ${n("ventilation_max_per_day", "Höchstens so oft pro Raum und Tag", "Lüften-Empfehlungen", "mal", 'min="1" max="12"')}
         <span class="lbl">Wie gut ist das Haus gedämmt?<small>Für die Schimmelwarnung: bei schlechter Dämmung werden Außenwände kälter</small></span>
         <select data-act="gset" data-k="insulation">
           <option value="old" ${s.insulation === "old" ? "selected" : ""}>wenig (Altbau, einfache Fenster)</option>

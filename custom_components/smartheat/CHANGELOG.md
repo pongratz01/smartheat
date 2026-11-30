@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.16.1
+- **Lüften nicht mehr lästig:** „Genug gelüftet“ kommt erst, wenn die Werte im Raum wirklich passen – SmartHeat rechnet aus, wie feucht der Raum nach dem Aufwärmen sein wird (und prüft CO₂). Kühlt der Raum zu stark ab oder bringt längeres Lüften nichts mehr, kommt „Bitte Fenster schließen“.
+- Nach dem Lüften gibt es eine Ruhezeit (Standard 2 Stunden), weil Wände und Möbel noch Feuchte abgeben. Eine Empfehlung muss außerdem 15 Minuten anhalten, und es gibt höchstens 4 pro Raum und Tag (beides einstellbar unter Einstellungen → Allgemein → Raumklima).
+- Im Raum unter „Raumklima“ sieht man während des Lüftens, wie weit es schon ist.
+
 ## 0.16.0
 - **Klimaanlagen pro Stockwerk** (Einstellungen → Klimaanlagen): Eine Anlage versorgt mehrere Räume, SmartHeat nimmt deren Durchschnittstemperatur.
 - **Heizen auch ohne Sonnenstrom:** „mithelfen, wenn die Heizkörper es nicht schaffen“ (z. B. bei großer Kälte oder nach der Nachtabsenkung) oder „heizen, wenn günstiger als Öl“ – SmartHeat vergleicht laufend Strom- und Ölpreis mit der Effizienz bei der aktuellen Außentemperatur. Die Heizkörper gehen dann zurück.

@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 # event type -> (setting key in target["events"], cooldown)
 EVENT_KINDS = {
     "window_long": timedelta(0),            # once per opening (room controls that)
-    "ventilation_recommended": timedelta(hours=3),
+    "ventilation_recommended": timedelta(hours=1),   # the room paces itself (rest, per-day limit)
     "ventilation_done": timedelta(0),
     "mould_risk": timedelta(hours=12),
     "battery_low": timedelta(hours=24),
@@ -101,9 +101,18 @@ class Notifier:
         if kind == "window_long":
             return f"{room}: Fenster offen", f"Das Fenster ist seit {data.get('minutes')} Minuten offen. Bitte wieder schließen."
         if kind == "ventilation_recommended":
-            return f"{room}: Bitte lüften", f"Luftfeuchtigkeit {round(data.get('humidity', 0))} % – am besten {data.get('minutes')} Minuten stoßlüften."
+            what = (f"Verbrauchte Luft ({round(data['co2'])} ppm CO₂)" if data.get("co2") and "CO₂" in str(data.get("reason", ""))
+                    else f"Luftfeuchtigkeit {round(data.get('humidity') or 0)} %")
+            extra = " Die Feuchte kommt nach dem letzten Lüften wieder – kurz nochmal lüften hilft." if data.get("again") else ""
+            return f"{room}: Bitte lüften", f"{what} – am besten {data.get('minutes')} Minuten stoßlüften. SmartHeat sagt Bescheid, wenn es reicht.{extra}"
         if kind == "ventilation_done":
-            return f"{room}: Genug gelüftet", "Du kannst das Fenster wieder schließen."
+            after = f" Nach dem Aufwärmen etwa {round(data['rh_after'])} % Feuchte." if data.get("rh_after") is not None else ""
+            if data.get("result") == "cold":
+                return f"{room}: Bitte Fenster schließen", (f"Der Raum ist schon {data.get('drop')} °C abgekühlt – länger lüften kühlt nur die Wände aus.{after}"
+                                                         " Falls nötig, in 1–2 Stunden noch einmal kurz lüften.")
+            if data.get("result") == "max":
+                return f"{room}: Bitte Fenster schließen", f"Länger lüften bringt jetzt nichts mehr.{after} In 1–2 Stunden ggf. noch einmal kurz lüften."
+            return f"{room}: Genug gelüftet", f"Die Luft ist ausgetauscht – du kannst das Fenster schließen.{after}"
         if kind == "mould_risk":
             return f"{room}: Schimmelgefahr", f"An kalten Wandstellen liegt die Feuchte bei etwa {data.get('surface_rh')} %. Lüften und den Raum nicht auskühlen lassen."
         if kind == "battery_low":

@@ -151,7 +151,10 @@ DEFAULT_SETTINGS = {
     # close valves early so rooms do not overshoot (learned per room)
     "overshoot_protect": True,
     # weather outlook
-    "rain_warning": True,          # open window while it rains/snows -> push
+    "rain_warning": True,
+    # airing: rest after airing and max recommendations per room and day
+    "ventilation_rest_hours": 2.0,
+    "ventilation_max_per_day": 4,          # open window while it rains/snows -> push
     "season_hint": True,           # suggest switching the heating season helper
     "season_start_below": 12,      # °C mean of the next 3 days
     "season_stop_above": 16,

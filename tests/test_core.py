@@ -373,3 +373,23 @@ def test_ac_decisions_and_costs():
     assert decide_unit(UnitInputs(**{**summer, "someone_home": False})).mode is None
     assert decide_unit(UnitInputs(**{**summer, "someone_home": False}, pv_on=True)).reason == "cool_pv"
     assert decide_unit(UnitInputs(**summer, cool_allowed_now=False)).mode is None
+
+
+def test_airing_check():
+    from custom_components.smartheat.climate_calc import airing_check, rh_from_abs, absolute_humidity
+    assert abs(rh_from_abs(21, absolute_humidity(21, 55)) - 55) < 0.01
+    # 2 min: never decide yet
+    assert airing_check(21, 2, 8, 20, 50, 60).result is None
+    # air exchanged: room 19 °C at 50 % -> back at 21 °C only ~44 %
+    c = airing_check(21, 5, 8, 19, 50, 60)
+    assert c.result == "done" and 40 < c.rh_after < 46
+    # still humid (shower steam), room still warm -> keep going
+    assert airing_check(21, 5, 8, 20.5, 70, 60).result is None
+    # cooled down 3 K but still humid -> close anyway
+    c = airing_check(21, 7, 8, 18, 75, 60)
+    assert c.result == "cold" and c.rh_after > 55
+    # twice the planned time -> close, longer doesn't help
+    assert airing_check(21, 16, 8, 20, 72, 60).result == "max"
+    # CO2 must be down too
+    assert airing_check(21, 5, 8, 20, 45, 60, co2_now=1100).result is None
+    assert airing_check(21, 5, 8, 20, 45, 60, co2_now=700).result == "done"

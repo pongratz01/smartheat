@@ -129,3 +129,44 @@ def comfort_word(rh: float | None) -> str | None:
     if rh <= 70:
         return "feucht"
     return "sehr feucht"
+
+
+def rh_from_abs(temp: float, abs_g: float) -> float:
+    """Relative humidity (%) that ``abs_g`` g/m³ water vapour gives at ``temp``."""
+    sat = absolute_humidity(temp, 100.0)
+    return max(0.0, min(100.0, abs_g / sat * 100.0)) if sat else 100.0
+
+
+@dataclass
+class AiringCheck:
+    result: str | None     # None (keep airing) | "done" | "cold" | "max"
+    rh_after: float | None  # humidity to expect once the room is warm again
+    minutes: float
+
+
+def airing_check(
+    t_start: float, minutes: float, planned: int, t_now: float | None, rh_now: float | None,
+    rh_max: float, co2_now: float | None = None, co2_max: float = 1000.0, max_drop: float = 3.0,
+) -> AiringCheck:
+    """While a window is open: has the air really been exchanged?
+
+    * done – the humidity the room will have once it is warm again is fine
+             (≤ limit − 5 %) and CO₂ is low again; at least 3 minutes.
+    * cold – the room has cooled down by ``max_drop`` K: close before the walls cool.
+    * max  – twice the planned time: longer airing does not help any more.
+    Measured on the room sensor, so it works whatever the weather and window size.
+    """
+    rh_after = None
+    if t_now is not None and rh_now is not None:
+        rh_after = round(rh_from_abs(t_start, absolute_humidity(t_now, rh_now)), 1)
+    if minutes < 3 or t_now is None:
+        return AiringCheck(None, rh_after, minutes)
+    dry_ok = rh_after is None or rh_after <= rh_max - 5
+    co2_ok = co2_now is None or co2_now <= co2_max - 200
+    if dry_ok and co2_ok and (rh_after is not None or co2_now is not None or minutes >= planned):
+        return AiringCheck("done", rh_after, minutes)
+    if t_start - t_now >= max_drop:
+        return AiringCheck("cold", rh_after, minutes)
+    if minutes >= planned * 2:
+        return AiringCheck("max", rh_after, minutes)
+    return AiringCheck(None, rh_after, minutes)

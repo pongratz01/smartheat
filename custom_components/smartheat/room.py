@@ -18,7 +18,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
-from .climate_calc import absolute_humidity, comfort_word, mould_risk, ventilation_advice
+from .climate_calc import absolute_humidity, airing_check, comfort_word, mould_risk, ventilation_advice
 from .const import (
     BACKUP_KINDS,
     DEFAULT_HEAT_RATE,
@@ -151,6 +151,10 @@ class RoomController:
         self._drop_ignore_until: datetime | None = None
         self._episode: dict | None = None
         self._last_vent_event: datetime | None = None
+        self._airing: dict | None = None             # window open: airing session
+        self._rec_since: datetime | None = None      # recommendation holding since
+        rest = manager.store.runtime.get("vent_rest", {}).get(area_id)
+        self._vent_rest_until: datetime | None = dt_util.parse_datetime(rest) if rest else None
         self._aired_notified = False
 
     # ------------------------------------------------------------------ config
@@ -982,20 +986,72 @@ class RoomController:
 
         if self.mould is not None and self.mould.level == "high" and prev_mould != "high":
             self.manager.async_fire_event("mould_risk", self.area_id, surface_rh=self.mould.surface_rh)
-        if self.advice.recommended and not prev_rec and not self._window_raw_open:
-            if not self._last_vent_event or now - self._last_vent_event > timedelta(hours=3):
-                self._last_vent_event = now
-                self.manager.async_fire_event(
-                    "ventilation_recommended", self.area_id,
-                    minutes=self.advice.minutes, humidity=rh_in,
-                )
-        # window open long enough for a shock ventilation?
-        since = self._window_opened_at
-        if since and self.advice is not None:
-            target = self.advice.minutes or 10
-            if (now - since) >= timedelta(minutes=target) and not self._aired_notified:
+        self._ventilation_flow(now, t_in, rh_in, co2, rh_max)
+
+    def _ventilation_flow(self, now: datetime, t_in: float, rh_in: float | None, co2: float | None, rh_max: float) -> None:
+        """Recommend airing – not over and over again.
+
+        * a recommendation must hold for 15 minutes before a message goes out
+        * after airing there is a rest (default 2 h): walls and furniture give
+          moisture back, the values need time to settle
+        * at most N recommendations per room and day
+        * while the window is open SmartHeat checks the values and says
+          "genug gelüftet" when the air is really exchanged – or "bitte schließen"
+          when the room cools down too much or longer airing doesn't help.
+        """
+        s = self.settings
+        rec = bool(self.advice and self.advice.recommended)
+        # -- window open: airing session
+        if self._window_raw_open:
+            sess = self._airing
+            if sess is None:
+                sess = self._airing = {"start": now, "t_start": t_in, "planned": (self.advice.minutes if self.advice and self.advice.minutes else 10),
+                                       "was_recommended": rec, "sent": False}
+            minutes = (now - sess["start"]).total_seconds() / 60
+            chk = airing_check(sess["t_start"], minutes, sess["planned"], t_in, rh_in, rh_max, co2, float(s["co2_max"]))
+            sess["rh_after"] = chk.rh_after
+            if chk.result and not sess["sent"] and (sess["was_recommended"] or chk.result != "done" or minutes >= sess["planned"]):
+                sess["sent"] = True
                 self._aired_notified = True
-                self.manager.async_fire_event("ventilation_done", self.area_id, minutes=target)
+                self.manager.async_fire_event("ventilation_done", self.area_id, minutes=round(minutes), result=chk.result,
+                                              rh_after=chk.rh_after, drop=round(sess["t_start"] - t_in, 1))
+            self._rec_since = None
+            return
+        # -- window closed again: rest after a real airing
+        if self._airing is not None:
+            sess, self._airing = self._airing, None
+            if (now - sess["start"]) >= timedelta(minutes=3):
+                self._vent_rest_until = now + timedelta(hours=float(s["ventilation_rest_hours"]))
+                self.manager.store.runtime.setdefault("vent_rest", {})[self.area_id] = self._vent_rest_until.isoformat()
+        if not rec:
+            self._rec_since = None
+            return
+        self._rec_since = self._rec_since or now
+        if now - self._rec_since < timedelta(minutes=15):
+            return                                   # must hold a while (sensor jumps, shower steam passing)
+        if self._vent_rest_until and now < self._vent_rest_until:
+            return
+        day = now.date().isoformat()
+        cnt = self.manager.store.runtime.setdefault("vent_count", {})
+        mine = cnt.get(self.area_id) or {}
+        if mine.get("date") != day:
+            mine = {"date": day, "n": 0}
+        if mine["n"] >= int(s["ventilation_max_per_day"]):
+            return
+        if self._last_vent_event and now - self._last_vent_event < timedelta(hours=float(s["ventilation_rest_hours"])):
+            return
+        self._last_vent_event = now
+        mine["n"] += 1
+        cnt[self.area_id] = mine
+        self.manager.store.async_delay_save_runtime()
+        self.manager.async_fire_event("ventilation_recommended", self.area_id,
+                                      minutes=self.advice.minutes, humidity=rh_in, co2=co2,
+                                      reason=self.advice.reason, again=mine["n"] > 1)
+
+    def ventilation_rest_until(self) -> datetime | None:
+        if self._vent_rest_until and self._vent_rest_until > dt_util.now():
+            return self._vent_rest_until
+        return None
 
     @property
     def _window_opened_at(self) -> datetime | None:
@@ -1349,7 +1405,11 @@ class RoomController:
             ),
             "ventilation": (
                 {"recommended": self.advice.recommended, "level": self.advice.level,
-                 "reason": self.advice.reason, "minutes": self.advice.minutes}
+                 "reason": self.advice.reason, "minutes": self.advice.minutes,
+                 "rest_until": r.isoformat() if (r := self.ventilation_rest_until()) else None,
+                 "airing": ({"since": self._airing["start"].isoformat(), "planned": self._airing["planned"],
+                             "rh_after": self._airing.get("rh_after"), "done": self._airing["sent"]}
+                            if self._airing else None)}
                 if self.advice else None
             ),
             "window_raw_open_since": self._raw_open_since.isoformat() if self._raw_open_since else None,

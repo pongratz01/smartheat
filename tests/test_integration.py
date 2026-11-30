@@ -1262,3 +1262,67 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     assert ac["state"] == "off"
     days = mgr.house_status()["ac"]["today"]
     assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0
+
+
+async def test_ventilation_not_annoying(hass, setup, freezer):
+    """'Lüften' – 'genug gelüftet' – and right away 'Lüften' again: no more."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    reg = er.async_get(hass)
+    for oid, dc in (("bad_t", "temperature"), ("bad_h", "humidity")):
+        e = reg.async_get_or_create("sensor", "test", oid, suggested_object_id=oid)
+        reg.async_update_entity(e.entity_id, area_id=area.id)
+
+    def air(t, rh):
+        hass.states.async_set("sensor.bad_t", str(t), {"device_class": "temperature", "unit_of_measurement": "°C"})
+        hass.states.async_set("sensor.bad_h", str(rh), {"device_class": "humidity", "unit_of_measurement": "%"})
+
+    fired = []
+    orig = mgr.async_fire_event
+    mgr.async_fire_event = lambda kind, area_id, **kw: (fired.append((kind, kw)), orig(kind, area_id, **kw))[1]
+    air(21.0, 72)
+    hass.states.async_set("sensor.out_t", "2", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {"thermostats": [{"entity_id": "climate.bad_trv"}],
+                                                                          "humidity_max": 60}), push_schedule=False)
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    kinds = lambda k: [f for f in fired if f[0] == k]  # noqa: E731
+    await tick(10)
+    assert not kinds("ventilation_recommended")          # has to hold 15 minutes first
+    await tick(6)
+    assert len(kinds("ventilation_recommended")) == 1
+    # window open: values checked, not just the clock
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await hass.async_block_till_done()
+    await tick(4)
+    assert not kinds("ventilation_done")                  # still 72 %
+    air(19.5, 52)                                         # air exchanged
+    await tick()
+    done = kinds("ventilation_done")
+    assert done and done[0][1]["result"] == "done" and done[0][1]["rh_after"] < 55
+    assert room.status()["ventilation"]["airing"]["done"]
+    hass.states.async_set("binary_sensor.bad_fenster", "off", {"device_class": "window"})
+    await hass.async_block_till_done()
+    # walls give moisture back: humid again after closing -> rest, no new message
+    air(20.5, 68)
+    await tick(60)
+    assert len(kinds("ventilation_recommended")) == 1
+    assert room.status()["ventilation"]["rest_until"]
+    await tick(70)                                        # rest (2 h) over -> one more, marked as "again"
+    recs = kinds("ventilation_recommended")
+    assert len(recs) == 2 and recs[1][1]["again"]
+
+    # airing too long in the cold: "bitte schließen", not endless airing
+    hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
+    await hass.async_block_till_done()
+    await tick(4)
+    air(17.0, 80)                                         # cooled down 3.5 K, still humid
+    await tick()
+    last = kinds("ventilation_done")[-1][1]
+    assert last["result"] == "cold"

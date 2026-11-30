@@ -76,6 +76,20 @@ def default_room(area_id: str) -> dict:
     }
 
 
+MODE_DE = {"heat": "Heizen", "auto": "Automatik", "off": "Aus", "cool": "Kühlen", "heat_cool": "Heizen/Kühlen"}
+
+
+def _same_mode(actual: str | None, wanted: str | None, kind: str | None = None) -> bool:
+    """'auto' and 'heat' both heat to the set temperature – a Sonoff with its own
+    schedule switches between them by itself, that is no difference.
+    Not for tado: there 'auto' means "follows the tado app schedule"."""
+    if actual == wanted:
+        return True
+    if kind in (KIND_TADO, "tado_local"):
+        return False
+    return {actual, wanted} <= {"auto", "heat"}
+
+
 class ThermostatState:
     """What SmartHeat last sent to one thermostat."""
 
@@ -86,6 +100,7 @@ class ThermostatState:
         self.pending_handle = None
         self.mismatch_since: datetime | None = None
         self.recent: list[tuple[datetime, float]] = []   # values SmartHeat sent lately
+        self.auto_tries = 0                               # Sonoff refused "auto" this often
 
     def remember(self, now: datetime, temp: float | None) -> None:
         if temp is not None:
@@ -475,6 +490,7 @@ class RoomController:
             self.decision = replace(self.decision, temp=float(mx))
         self._analyse_air(now)
         self._brake = self._brake_wanted()
+        self._log_decision(now)
         if self.decision.control:
             for therm in cfg.get("thermostats", []):
                 await self._apply(therm, self.decision, now)
@@ -830,6 +846,28 @@ class RoomController:
             b["n"] += 1
             _LOGGER.debug("%s learned heat rate %.2f °C/h", self.area_id, rate)
 
+    # ---- what SmartHeat did in this room and why (shown in the panel)
+    def _log_decision(self, now: datetime) -> None:
+        d = self.decision
+        if not d:
+            return
+        key = (d.reason, d.temp, d.hvac, bool(self._brake), self.window_from)
+        if key == getattr(self, "_last_log_key", None):
+            return
+        self._last_log_key = key
+        log = self.manager.store.runtime.setdefault("room_log", {}).setdefault(self.area_id, [])
+        if log and log[-1].get("reason") == d.reason and log[-1].get("temp") == d.temp and \
+                log[-1].get("brake") == bool(self._brake) and log[-1].get("from") == self.window_from:
+            return
+        log.append({"t": now.isoformat(), "reason": d.reason, "temp": d.temp, "hvac": d.hvac,
+                    "brake": bool(self._brake), "from": self.window_from,
+                    "cur": round(self.current_temperature, 1) if self.current_temperature is not None else None})
+        del log[:-40]
+        self.manager.store.async_delay_save_runtime()
+
+    def decision_log(self) -> list[dict]:
+        return list(self.manager.store.runtime.get("room_log", {}).get(self.area_id, []))
+
     # ---- uncontrolled base heat (floor heating that always runs)
     def _learn_base_heat(self, now: datetime) -> None:
         """Temperature the room keeps on its own while the radiator is closed."""
@@ -998,7 +1036,14 @@ class RoomController:
 
         actual_hvac = state.state
         actual_temp = state.attributes.get("temperature")
-        matches = actual_hvac == hvac and (temp is None or (actual_temp is not None and abs(float(actual_temp) - temp) < 0.05))
+        # the Sonoff backup wants "auto" (own schedule if HA is down); if the device keeps
+        # going back to "heat" after a few tries, accept that instead of fighting forever
+        strict = hvac == "auto" and therm.get("kind") == KIND_SONOFF and ts.auto_tries < 3
+        mode_ok = actual_hvac == hvac if strict else _same_mode(actual_hvac, hvac, therm.get("kind"))
+        if strict and actual_hvac == "heat" and ts.hvac == "auto" and ts.sent_at and not force:
+            if now - ts.sent_at >= timedelta(minutes=float(self.settings["resync_minutes"])):
+                ts.auto_tries += 1
+        matches = mode_ok and (temp is None or (actual_temp is not None and abs(float(actual_temp) - temp) < 0.05))
         same_as_sent = ts.hvac == hvac and ts.temp == temp
         if matches:
             if ts.temp != temp:
@@ -1016,8 +1061,8 @@ class RoomController:
             if now - ts.sent_at < timedelta(minutes=resync):
                 return
         if is_cloud:
-            important = actual_hvac != hvac or temp is None or actual_temp is None or abs(float(actual_temp) - temp) >= 1.0
-            calls = (1 if actual_hvac != hvac else 0) + (1 if temp is not None else 0)
+            important = not mode_ok or temp is None or actual_temp is None or abs(float(actual_temp) - temp) >= 1.0
+            calls = (1 if not mode_ok else 0) + (1 if temp is not None else 0)
             if not self.manager.tado_budget_allows(important, calls):
                 return
         min_interval = float(self.settings["cloud_min_interval"]) if is_cloud else 0
@@ -1036,9 +1081,9 @@ class RoomController:
         ts.hvac, ts.temp, ts.sent_at = hvac, temp, now
         ts.remember(now, temp)
         if is_cloud:
-            self.manager.tado_count((1 if actual_hvac != hvac else 0) + (1 if temp is not None else 0))
+            self.manager.tado_count((1 if not mode_ok else 0) + (1 if temp is not None else 0))
         try:
-            if actual_hvac != hvac:
+            if not mode_ok:
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": hvac})
             if temp is not None:
                 await self._call("set_temperature", {"entity_id": eid, "temperature": temp})
@@ -1219,8 +1264,15 @@ class RoomController:
         if ts.hvac != "off" and st.state == "off":
             return "Thermostat sollte heizen, ist aber ausgeschaltet."
         dev = st.attributes.get("temperature")
-        if ts.temp is not None and dev is not None:
+        temp_ok = ts.temp is None or (dev is not None and abs(float(dev) - ts.temp) < 0.05)
+        therm = next((t for t in self.cfg.get("thermostats", []) if t["entity_id"] == entity_id), {})
+        if not _same_mode(st.state, ts.hvac, therm.get("kind")):
+            return (f"Thermostat steht auf „{MODE_DE.get(st.state, st.state)}“ statt "
+                    f"„{MODE_DE.get(ts.hvac, ts.hvac)}“.")
+        if not temp_ok and dev is not None:
             return f"Thermostat steht auf {float(dev):.1f} °C statt {ts.temp:.1f} °C.".replace(".", ",")
+        # everything fits by now – the warning was stale
+        ts.mismatch_since = None
         return None
 
     # ------------------------------------------------------------------ status
@@ -1242,6 +1294,9 @@ class RoomController:
                 "heating": self.thermostat_heating(t["entity_id"])[0],
                 "heating_inferred": self.thermostat_heating(t["entity_id"])[1],
                 "mismatch": self._mismatch_text(t["entity_id"], st),
+                "early_close": bool(self._brake and self.decision and self.decision.temp is not None
+                                    and self.tstates.get(t["entity_id"]) and self.tstates[t["entity_id"]].temp is not None
+                                    and self.tstates[t["entity_id"]].temp < self.decision.temp),
                 "external": self.manager.store.runtime.get("external", {}).get(t["entity_id"]),
                 "battery": self._battery(t["entity_id"]),
                 "device_push": push,
@@ -1291,6 +1346,7 @@ class RoomController:
             "window_raw_open_since": self._raw_open_since.isoformat() if self._raw_open_since else None,
             "window_by_drop": self.drop_active(),
             "window_from": self.window_from,
+            "log": self.decision_log()[-20:],
             "base_heat": self._base_heat_status(),
             "health": [i.as_dict() for i in self.health.values()],
             "no_heat": self.no_heat,

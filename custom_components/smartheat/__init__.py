@@ -66,6 +66,9 @@ class SmartHeatManager:
         self._returning_since: datetime | None = None
         self._absence_notified: set[str] = set()
         self._home_since: datetime | None = None
+        self._returning_entity: str | None = None
+        self._returning_min: float | None = None
+        self._last_dist: dict[str, float] = {}
         self._vac_unsub = None
         self.day_remap: dict = {}
         self.free_days: dict = {}               # date -> reason text
@@ -135,32 +138,47 @@ class SmartHeatManager:
         self._home_since = None
         if self._away_since is None:
             self._away_since = now
-        estimate = None
+        estimate, est_entity = None, None
         if s["return_enabled"] and hl is not None:
+            distance_only = set(s.get("return_distance_only") or [])
             for st in states:
                 d, acc = dist_of(st)
                 if d is None or (acc is not None and float(acc) > 500):
                     continue                     # too inaccurate to tell anything
                 track = self._tracks.setdefault(st.entity_id, Track())
                 track.add(now, d)
-                est = estimate_return(st.name, track, now, float(s["return_near_km"]), radius / 1000)
+                self._last_dist[st.entity_id] = d
+                est = estimate_return(st.name, track, now, float(s["return_near_km"]), radius / 1000,
+                                      predict=bool(s.get("return_predict", True)) and st.entity_id not in distance_only)
                 if est is None:
                     continue
                 need = self.max_heatup_minutes() + 10
                 if est.eta_minutes is None or est.eta_minutes <= need:
                     if estimate is None or (est.eta_minutes or 0) < (estimate.eta_minutes or 0):
-                        estimate = est
+                        estimate, est_entity = est, st.entity_id
+        cancelled = False
         if estimate:
+            if self._returning_entity != est_entity or self._returning_min is None:
+                self._returning_entity, self._returning_min = est_entity, estimate.distance
+            self._returning_min = min(self._returning_min, estimate.distance)
             self.returning = estimate
             self._returning_since = self._returning_since or now
             self.presence = "returning"
         elif self.presence == "returning" and self._returning_since and now - self._returning_since < timedelta(minutes=45):
-            pass  # keep heating for a while (stop at a red light etc.)
+            # keep heating for a while (red light, parking) – unless the person drives away again
+            d = self._last_dist.get(self._returning_entity)
+            if d is not None and self._returning_min is not None and d > self._returning_min + 1.0:
+                cancelled = True
+                self.presence, self.returning, self._returning_since = "away", None, None
+                self._returning_entity = self._returning_min = None
         elif now - self._away_since >= timedelta(minutes=float(s["away_delay"])):
             self.presence, self.returning, self._returning_since = "away", None, None
+            self._returning_entity = self._returning_min = None
         else:
             self.presence = "home"
-        if self.presence != prev:
+        if cancelled:
+            self._log_presence(now, "away", "Heimweg abgebrochen – fährt wieder weg")
+        if self.presence != prev and not cancelled:
             detail = (f"{self.returning.name}, {self.returning.distance:.1f} km" if self.returning
                       else f"seit {self._away_since.strftime('%H:%M')} niemand da")
             self._log_presence(now, self.presence, detail)

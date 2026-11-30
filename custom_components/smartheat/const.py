@@ -61,6 +61,8 @@ DEFAULT_SETTINGS = {
     "away_temp": 17.0,             # never heat above this while away
     "return_enabled": True,        # detect return via GPS and heat up in time
     "return_near_km": 2.0,
+    "return_predict": True,        # also earlier: steady approach at travel speed + arrival time
+    "return_distance_only": [],    # persons who drive around nearby (work): only the distance counts
     # vacation
     "vacation_start": "",          # ISO datetime or ""
     "vacation_end": "",

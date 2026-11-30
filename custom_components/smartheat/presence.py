@@ -60,13 +60,32 @@ def approach_km(track: Track) -> float:
     return track.samples[0][1] - track.samples[-1][1]
 
 
+def steady_approach(track: Track, now: datetime, minutes: float = 10.0, min_km: float = 2.0) -> bool:
+    """Coming closer the whole time for at least ``minutes`` (and 2 km) – not just a detour
+    of someone driving around nearby (e.g. a delivery round)."""
+    recent = [(t, d) for t, d in track.samples if now - t <= timedelta(minutes=20)]
+    if len(recent) < 2 or (recent[-1][0] - recent[0][0]) < timedelta(minutes=minutes):
+        return False
+    if recent[0][1] - recent[-1][1] < min_km:
+        return False
+    best = recent[0][1]
+    for _, d in recent[1:]:
+        if d > best + 0.2:                   # went away from home again in between
+            return False
+        best = min(best, d)
+    return True
+
+
 def estimate_return(name: str, track: Track, now: datetime, near_km: float,
-                    home_km: float = 0.2) -> ReturnEstimate | None:
+                    home_km: float = 0.2, predict: bool = True) -> ReturnEstimate | None:
     """Return an estimate if the person is really heading home, else None.
 
-    GPS positions jump around, so a few hundred metres up and down must not
-    count as "on the way home": the person has to be outside the home zone,
-    move towards home at travel speed and have come at least 0.5 km closer.
+    * near: within ``near_km`` of home and coming closer (≥ 0.5 km) – always.
+    * predict: further away only if the person has been approaching steadily for
+      10+ minutes at travel speed; the caller then checks the arrival time against
+      the warm-up time. Can be switched off per person (people who drive around
+      nearby for work would otherwise trigger it again and again).
+    GPS positions jump around, so a few hundred metres never count.
     """
     if not track.samples:
         return None
@@ -76,10 +95,10 @@ def estimate_return(name: str, track: Track, now: datetime, near_km: float,
     speed = track.approach_speed(now)
     if speed is None or approach_km(track) < 0.5:
         return None
-    if speed >= 4:                           # faster than walking slowly, towards home
-        return ReturnEstimate(name, dist, speed, dist / speed * 60)
     if dist <= near_km and speed > 1:
         return ReturnEstimate(name, dist, speed, None)
+    if predict and speed >= 15 and steady_approach(track, now):
+        return ReturnEstimate(name, dist, speed, dist / speed * 60)
     return None
 
 

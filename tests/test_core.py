@@ -314,3 +314,30 @@ def test_room_links():
     c = target_conflicts(links, {"kueche": 22.0, "wohnzimmer": 20.0, "vorraum": 21.0, "sohn": 18})
     assert c == [{"a": "kueche", "b": "wohnzimmer", "ta": 22.0, "tb": 20.0}]
     assert normalize_links([{"a": "a", "b": "b"}], known={"a"}) == []
+
+
+def test_return_detection_delivery_round():
+    """A delivery driver criss-crossing 8–15 km around home is not 'coming home'."""
+    from datetime import datetime, timedelta
+    from custom_components.smartheat.presence import Track, estimate_return
+    t0 = datetime(2026, 11, 30, 11, 40)
+
+    def run(dists, step=2, **kw):
+        tr = Track()
+        est = None
+        for i, d in enumerate(dists):
+            now = t0 + timedelta(minutes=step * i)
+            tr.add(now, d)
+            est = estimate_return("Sina", tr, now, 1.0, **kw)
+        return est
+
+    # short burst towards home inside the round (12 -> 8.2 km in 6 min, then away)
+    assert run([12.5, 12.0, 11.0, 9.5, 8.2]) is None
+    # steady drive home for 10 min at ~45 km/h -> predicted
+    est = run([16.0, 14.5, 13.0, 11.5, 10.0, 8.5])
+    assert est is not None and est.eta_minutes is not None and 10 < est.eta_minutes < 13
+    # same drive, but this person only counts by distance (works nearby)
+    assert run([16.0, 14.5, 13.0, 11.5, 10.0, 8.5], predict=False) is None
+    assert run([3.0, 2.2, 1.5, 0.9], predict=False) is not None          # within 1 km
+    # wobbling in the middle of an approach breaks "steady"
+    assert run([16.0, 14.5, 15.5, 13.0, 11.5, 10.0]) is None

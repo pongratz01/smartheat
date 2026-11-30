@@ -1,5 +1,12 @@
 # SmartHeat – Änderungen
 
+## 0.14.0
+- **Behoben: Heimweg falsch erkannt** – wer in der Nähe herumfährt (z. B. Zustellung), löste „Heimweg erkannt“ aus. Die Schätzung braucht jetzt mindestens 10 Minuten und 2 km stetige Annäherung, fährt die Person wieder weg, hört das Vorheizen sofort auf. Neu: pro Person „Nur nach Entfernung“.
+- **Behoben: „Thermostat steht auf 13,0 °C statt 13,0 °C“** – der Sonoff schaltete selbst von „Automatik“ auf „Heizen“; das gilt nicht mehr als Fehler, die Meldung nennt jetzt den echten Unterschied.
+- Hinweis am Thermostat, wenn SmartHeat absichtlich weniger schickt, damit das Ventil schon zu ist (gegen Überheizen).
+- **Verlauf pro Raum:** was SmartHeat zuletzt gemacht hat und warum (Raum → Statistik).
+- **Diagnose-Download** in Home Assistant (Geräte & Dienste → SmartHeat → ⋮ → Diagnose herunterladen) – hilft bei der Fehlersuche.
+
 ## 0.13.0
 - **Verbundene Räume:** Räume ohne Tür dazwischen (z. B. Vorraum – Küche – Wohnzimmer) oder über eine offene Stiege verbunden. Ist die Haustür oder ein Fenster offen, macht die Heizung auch in den offen verbundenen Räumen Pause. Unter Einstellungen → Räume.
 - Warnung, wenn offen verbundene Räume sehr unterschiedliche Temperaturen haben sollen – die Thermostate arbeiten sonst gegeneinander.

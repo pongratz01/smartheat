@@ -1041,3 +1041,87 @@ async def test_linked_rooms_and_base_heat(hass, setup, freezer):
     await tick(60 + 180)
     bh = room.status()["base_heat"]
     assert bh["learned"] and abs(bh["temp"] - 21.0) < 0.05 and bh["useless_temps"] == [19.0]
+
+
+async def test_return_cancelled_when_driving_away(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    hass.states.async_set("zone.home", "0", {"latitude": 48.0, "longitude": 11.0, "radius": 100})
+    hass.states.async_set("person.sina", "not_home", {"latitude": 48.15, "longitude": 11.0, "gps_accuracy": 20})
+    await mgr.async_save_settings({"presence_enabled": True, "presence_persons": ["person.sina"], "away_delay": 1,
+                                   "return_enabled": True, "return_near_km": 1.0})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await tick(3)
+    assert mgr.presence == "away"
+    # 16.7 km -> 4.4 km steadily: predicted return (arrival before the house is warm)
+    for lat in (48.15, 48.135, 48.12, 48.105, 48.09, 48.075, 48.06, 48.05, 48.04):
+        hass.states.async_set("person.sina", "not_home", {"latitude": lat, "longitude": 11.0, "gps_accuracy": 20})
+        await tick(2)
+    assert mgr.presence == "returning"
+    # ... but she turns off to the next delivery
+    for lat in (48.05, 48.065, 48.08):
+        hass.states.async_set("person.sina", "not_home", {"latitude": lat, "longitude": 11.0, "gps_accuracy": 20})
+        await tick(2)
+    assert mgr.presence == "away"
+    assert mgr.house_status()["presence_log"][-1]["detail"].startswith("Heimweg abgebrochen")
+    # marked as "drives around for work": the same approach is ignored
+    await mgr.async_save_settings({"return_distance_only": ["person.sina"]})
+    for lat in (48.15, 48.135, 48.12, 48.105, 48.09, 48.08, 48.07):
+        hass.states.async_set("person.sina", "not_home", {"latitude": lat, "longitude": 11.0, "gps_accuracy": 20})
+        await tick(2)
+    assert mgr.presence == "away"
+
+
+async def test_no_confusing_mismatch_warning(hass, setup, freezer):
+    """'Thermostat steht auf 13,0 °C statt 13,0 °C' – Sonoff in 'heat' instead of 'auto'."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    flat = {d: [{"start": "00:00", "temp": 14.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "sonoff_trvzb", "z2m_name": "Werkstatt TRV",
+                         "device_backup": True}], "schedule": flat, "night_setback": {"enabled": False},
+        "overshoot_protect": False}), push_schedule=False)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").state == "auto"
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    # the device keeps switching itself to "heat" with the right temperature
+    for _ in range(6):
+        set_state("heat", 14.0)
+        await hass.async_block_till_done()
+        await tick(16)
+        set_state("heat", 14.0)
+        await hass.async_block_till_done()
+    texts = [t.get("mismatch") for t in room.status()["thermostats"]]
+    assert not any(texts), texts
+    ts = room.tstates["climate.bad_trv"]
+    assert ts.auto_tries >= 3          # gave up insisting on "auto"
+    n = len(calls)
+    await tick(30)
+    assert not [c for c in calls[n:] if c.get("hvac_mode") == "auto"]
+
+
+async def test_diagnostics_and_room_log(hass, setup, freezer):
+    area, calls, client, set_state, ws_factory = setup
+    from custom_components.smartheat.diagnostics import async_get_config_entry_diagnostics
+    from custom_components.smartheat.websocket import _clean_room
+    mgr = hass.data[DOMAIN]["manager"]
+    await mgr.async_save_room(area.id, _clean_room(hass, area.id, {"thermostats": [{"entity_id": "climate.bad_trv"}]}),
+                              push_schedule=False)
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    data = await async_get_config_entry_diagnostics(hass, entry)
+    assert area.id in data["rooms"] and data["rooms"][area.id]["log"]
+    assert "persons" not in data["house"]

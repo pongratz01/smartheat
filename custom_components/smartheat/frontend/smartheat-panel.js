@@ -854,6 +854,7 @@ class SmartHeatPanel extends HTMLElement {
         ${t.kind === "sonoff_trvzb" || t.kind === "generic" ? `<div style="margin-top:10px"><label class="tg"><span class="switch"><input type="checkbox" data-act="tset" data-i="${i}" data-k="auto_calibrate" ${t.auto_calibrate ? "checked" : ""} ${t.external_sensor ? "disabled" : ""}><span></span></span> Temperatur-Korrektur automatisch an den Raumsensor anpassen</label>
           <p class="hint" style="margin:4px 0 0">${t.external_sensor ? "Nicht nötig, solange die Raumtemperatur ans Thermostat gesendet wird." : "Alle 30 Minuten, wenn das Thermostat nicht heizt."}</p></div>` : ""}
         ${lt && lt.mismatch ? `<p class="warn" style="margin:8px 0 0">${icon("alert", 15)} ${esc(lt.mismatch)}</p>` : ""}
+        ${lt && lt.early_close && !lt.mismatch ? `<p class="sub" style="margin:8px 0 0">${icon("leaf", 15)} Fast warm: SmartHeat hat dem Thermostat ${deg(lt.target)} geschickt, damit das Ventil schon zu ist – der Heizkörper heizt noch nach. Ziel bleibt ${deg(this.rs(this.st.room).target)}.</p>` : ""}
         ${lt && lt.heating_inferred ? `<p class="hint" style="margin:6px 0 0">Dieses Thermostat meldet nicht, ob es heizt. SmartHeat schätzt es aus Soll- und Ist-Temperatur des Thermostats${lt.heating ? " – gerade heizt es vermutlich." : "."}</p>` : ""}
         ${t.kind === "tado" ? `<p class="hint" style="margin:8px 0 0">Tado über die Cloud: Tado erlaubt ohne Auto-Assist nur wenige Abfragen pro Tag. SmartHeat schickt deshalb nur echte Änderungen und spart kleine Korrekturen ein (Einstellungen → Allgemein → Tado). Das Ersatzprogramm stellst du in der Tado-App ein – am besten wie in SmartHeat.</p>` : ""}
         ${t.kind === "tado_local" ? `<p class="hint" style="margin:8px 0 0">Tado lokal über HomeKit oder Matter: kein Tageslimit, SmartHeat regelt wie bei jedem anderen Thermostat.</p>` : ""}
@@ -1044,8 +1045,26 @@ class SmartHeatPanel extends HTMLElement {
       <div class="card"><span class="h2">Heizdauer pro Tag</span><p class="sub">Zusammen ${minutesText(sumH * 60)} in ${heat.length} Tagen</p>${barChart("b1", heat, { unit: " h", emptyText: "Noch keine Heizzeiten aufgezeichnet." })}</div>
       <div class="card"><span class="h2">Fenster offen pro Tag</span>${barChart("b2", win, { unit: " min", color: "var(--s1)", emptyText: "Kein Fenster war offen – oder es gibt noch keine Daten." })}</div>
       ${this._heatRateCard()}
+      ${this._roomLogCard()}
     </div>`;
   }
+  _roomLogCard() {
+    const s = this.rs(this.st.room); const log = (s && s.log) || [];
+    if (!log.length) return "";
+    const what = { schedule: "Heizplan", night: "Nachtruhe", override: "Von Hand", boost: "Boost", window: "Fenster offen – Pause",
+      away: "Niemand zu Hause", vacation: "Urlaub", preheat: "Vorheizen", summer: "Sommerpause", season_off: "Heizsaison aus",
+      exercise: "Ventilschutz", pv: "Sonnenstrom", room_off: "Raum aus", disabled: "Nicht gesteuert", returning: "Heimweg – vorheizen" };
+    return `<div class="card"><span class="h2">Verlauf</span><p class="sub">Was SmartHeat in diesem Raum zuletzt gemacht hat und warum</p>
+      <div class="plog">${log.slice().reverse().map((e) => {
+        const d = new Date(e.t);
+        const when = d.toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+        let txt = what[e.reason] || e.reason;
+        if (e.reason === "window" && e.from) txt = `Fenster/Tür im Raum ${this.area(e.from).name} offen – Pause`;
+        const detail = e.hvac === "off" ? "aus" : `${e.temp != null ? deg(e.temp) : ""}${e.brake ? " · Ventil früh zu" : ""}`;
+        return `<div><span class="sub">${when}</span><span>${esc(txt)}</span><span class="sub">${detail}${e.cur != null ? ` · Raum ${deg(e.cur)}` : ""}</span></div>`;
+      }).join("")}</div></div>`;
+  }
+
   _heatRateCard() {
     const s = this.rs(this.st.room); if (!s) return "";
     return `<div class="card"><span class="h2">Wie schnell wird es warm?</span>
@@ -1526,6 +1545,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
   _presenceSettings() {
     const s = this.config.settings; const h = this.status.house || {}; const persons = h.persons || [];
     const chosen = s.presence_persons && s.presence_persons.length ? s.presence_persons : persons.map((p) => p.entity_id);
+    const sw = (k, label, help) => `<span class="lbl">${label}<small>${help}</small></span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] !== false ? "checked" : ""}><span></span></label>`;
     const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${esc(s[k])}" ${attrs}> ${unit}</span>`;
     return `<div class="card"><span class="h2">Anwesenheit</span>
       <div class="rows" style="margin-top:12px">
@@ -1535,9 +1555,12 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         <span class="lbl">Wer wohnt hier?</span><div class="checks" style="margin:0">${persons.length ? persons.map((p) => `<label class="tg"><input type="checkbox" data-act="person" value="${esc(p.entity_id)}" ${chosen.includes(p.entity_id) ? "checked" : ""}> ${esc(p.name)} <span class="sub">(${p.home ? "zu Hause" : "unterwegs"})</span></label>`).join("") : `<span class="sub">In Home Assistant sind keine Personen angelegt.</span>`}</div>
         ${n("away_delay", "Absenken nach", "Wenn wirklich alle weg sind", "Minuten", 'min="0" max="240" step="5"')}
         ${n("away_temp", "Höchstens so warm, solange niemand da ist", "Räume, die laut Plan kühler sind, bleiben kühler", "°C", 'min="10" max="22" step="0.5"')}
-        <span class="lbl">Heimkehr erkennen und vorheizen<small>Aus Entfernung und Geschwindigkeit wird die Ankunft geschätzt. Die Heizung startet so früh, dass es beim Heimkommen warm ist.</small></span>
+        <span class="lbl">Heimkehr erkennen und vorheizen<small>Über die Handy-Ortung (Companion-App).</small></span>
         <label class="switch"><input type="checkbox" data-act="gset" data-k="return_enabled" ${s.return_enabled ? "checked" : ""}><span></span></label>
-        ${s.return_enabled ? n("return_near_km", "Spätestens heizen ab", "Entfernung, ab der auf jeden Fall geheizt wird", "km", 'min="0.5" max="50" step="0.5"') : ""}` : ""}
+        ${s.return_enabled ? `${n("return_near_km", "Vorheizen, sobald jemand näher ist als", "Kommt jemand näher als diese Entfernung, wird auf jeden Fall vorgeheizt.", "km", 'min="0.5" max="50" step="0.5"')}
+          ${sw("return_predict", "Auch früher vorheizen, wenn jemand heimfährt", "Fährt jemand mindestens 10 Minuten und 2 km am Stück auf das Haus zu, schätzt SmartHeat die Ankunft – auch weiter weg als die Entfernung oben – und heizt so früh, dass es beim Heimkommen warm ist. Fährt die Person wieder weg, hört das Vorheizen sofort auf.")}
+          ${s.return_predict !== false ? `<span class="lbl">Nur nach Entfernung<small>Für Personen, die beruflich in der Gegend herumfahren (z. B. Zustellung) – bei ihnen zählt nur die Entfernung oben, keine Schätzung.</small></span>
+            <span class="checks" style="margin:0">${persons.filter((p) => chosen.includes(p.entity_id)).map((p) => `<label class="tg"><input type="checkbox" data-act="distonly" data-p="${esc(p.entity_id)}" ${(s.return_distance_only || []).includes(p.entity_id) ? "checked" : ""}> ${esc(p.name)}</label>`).join("") || `<span class="sub">keine Personen</span>`}</span>` : ""}` : ""}` : ""}
       </div>
       ${s.presence_enabled && h.presence ? `<p class="hint" style="margin-top:12px">Gerade: ${h.presence === "home" ? "jemand ist zu Hause" : h.presence === "away" ? "niemand zu Hause – Heizung abgesenkt" : `${esc(h.returning ? h.returning.name : "")} ist auf dem Heimweg`}.</p>` : ""}
       ${s.presence_enabled ? `<div class="section">Verlauf</div>
@@ -1739,6 +1762,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "linkset": { const links = (this.config.settings.room_links || []).map((l) => ({ ...l })); const l = links[Number(el.dataset.i)];
           if (el.dataset.k === "kind") { l.kind = el.value; l.share_windows = el.value === "open"; } else l.share_windows = el.checked;
           await this._saveLinks(links); break; }
+        case "distonly": { const set = new Set(this.config.settings.return_distance_only || []); el.checked ? set.add(el.dataset.p) : set.delete(el.dataset.p);
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { return_distance_only: [...set] } }); this.render(); break; }
         case "person": { const set = new Set(this.config.settings.presence_persons || []);
           const all = (this.status.house.persons || []).map((p) => p.entity_id);
           if (!set.size) all.forEach((p) => set.add(p));

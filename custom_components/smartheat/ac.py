@@ -82,12 +82,17 @@ def decide_unit(i: UnitInputs) -> UnitDecision:
         if i.avg_target is None or (i.outdoor is not None and i.outdoor < i.min_outdoor_heat):
             return off
         gap = i.avg_target - i.avg_cur
+        run = i.running or ""
+        # only heat when the rooms really need it – start a little below, stop a little above
         if i.pv_on:
-            return UnitDecision("heat", round(i.avg_target + i.pv_boost, 1), "pv")
+            top = i.avg_target + i.pv_boost
+            if (run == "heat:pv" and i.avg_cur < top) or i.avg_cur <= top - 0.5:
+                return UnitDecision("heat", round(top, 1), "pv")
         if i.heat_mode == "cheaper" and i.cheaper and i.someone_home:
-            return UnitDecision("heat", round(i.avg_target, 1), "cheaper")
+            if (run == "heat:cheaper" and i.avg_cur < i.avg_target + 0.3) or gap >= 0.3:
+                return UnitDecision("heat", round(i.avg_target, 1), "cheaper")
         if i.heat_mode in ("support", "cheaper"):
-            running = i.running == "heat:support"
+            running = run == "heat:support"
             if (running and gap > 0.2) or (not running and gap >= i.support_gap and i.gap_long_enough):
                 return UnitDecision("heat", round(i.avg_target, 1), "support")
         return off

@@ -36,6 +36,9 @@ def normalize_units(raw: list | None, known_rooms: set[str] | None = None) -> li
             "heat_mode": u.get("heat_mode") if u.get("heat_mode") in HEAT_MODES else "support",
             "cool": bool(u.get("cool", True)), "pv": bool(u.get("pv", True)),
             "power": float(u.get("power") or 900),
+            "offset": (None if u.get("offset") in (None, "", "auto") else max(0.0, min(6.0, float(u["offset"])))),
+            "beep": bool(u.get("beep", True)),           # switch the AC's beep off after switching on
+            "beep_entity": str(u.get("beep_entity") or ""),
         })
     return out
 
@@ -151,24 +154,98 @@ class AcController:
             if uid not in {u["id"] for u in units}:
                 self.decisions.pop(uid, None)
 
+    # ------------------------------------------------------------ device helpers
+    @staticmethod
+    def _step(st) -> float:
+        step = st.attributes.get("target_temp_step")
+        try:
+            return max(0.5, float(step)) if step else 1.0     # most ACs: whole degrees
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _setpoint(self, unit: dict, st, mode: str, target: float, avg_cur: float | None) -> float:
+        """Value for the AC. Its own sensor sits up under the ceiling and reads warmer than
+        the rooms – in heat mode SmartHeat adds that difference (measured when starting),
+        otherwise the AC would think it is warm enough and never run."""
+        offset = 0.0
+        if mode == "heat":
+            if unit.get("offset") is not None:
+                offset = float(unit["offset"])
+            else:
+                ac_cur = st.attributes.get("current_temperature")
+                if ac_cur is not None and avg_cur is not None:
+                    offset = max(0.0, min(5.0, float(ac_cur) - avg_cur))
+                else:
+                    offset = 2.0
+        step = self._step(st)
+        value = round((target + offset) / step) * step
+        lo = float(st.attributes.get("min_temp") or 16)
+        hi = float(st.attributes.get("max_temp") or 30)
+        return max(lo, min(hi, value))
+
+    def _beep_entity(self, unit: dict) -> str | None:
+        """The AC's 'Signalton' switch (Midea: prompt tone) – found on the same device."""
+        if unit.get("beep") is False:
+            return None
+        if unit.get("beep_entity"):
+            return unit["beep_entity"]
+        cache = self.rt.setdefault("_beep", {})
+        if unit["entity"] in cache:
+            return cache[unit["entity"]] or None
+        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+        reg = er.async_get(self.hass)
+        ent = reg.async_get(unit["entity"])
+        found = ""
+        if ent and ent.device_id:
+            for e in er.async_entries_for_device(reg, ent.device_id):
+                if e.domain != "switch":
+                    continue
+                text = f"{e.entity_id} {e.original_name or ''} {e.name or ''} {e.translation_key or ''}".lower()
+                if any(k in text for k in ("beep", "prompt", "signalton", "signal_ton", "buzzer", "tone", "piep")):
+                    found = e.entity_id
+                    break
+        cache[unit["entity"]] = found
+        return found or None
+
+    async def _silence(self, unit: dict) -> None:
+        eid = self._beep_entity(unit)
+        st = self.hass.states.get(eid) if eid else None
+        if st is not None and st.state == "on":
+            try:
+                await self.hass.services.async_call("switch", "turn_off", {"entity_id": eid}, blocking=True)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("SmartHeat Klima: Signalton aus fehlgeschlagen: %s", err)
+
+    async def async_on_ac_change(self, unit: dict, old, new) -> None:
+        """Whoever switched the AC on: switch its beep off again (it comes back on with power)."""
+        if new is None or new.state in ("off", "unavailable", "unknown"):
+            return
+        if old is None or old.state in ("off", "unavailable", "unknown"):
+            await self._silence(unit)
+
+    # ---------------------------------------------------------------- the loop
     async def _handle(self, unit: dict, now: datetime) -> None:
+        s = self.settings
         uid, eid = unit["id"], unit["entity"]
         st = self.hass.states.get(eid)
         rt = self.rt.setdefault(uid, {})
         if st is None or st.state in ("unavailable", "unknown"):
             self.decisions[uid] = {"reason": None, "mode": None, "unavailable": True}
             return
+        step = self._step(st)
         # somebody changed the AC by hand while SmartHeat runs it -> hands off for a while
         if rt.get("running") and rt.get("sent_at"):
             sent_at = dt_util.parse_datetime(rt["sent_at"])
             want_mode = rt["running"].split(":")[0]
+            dev_t = st.attributes.get("temperature")
             changed = st.state != want_mode or (
-                rt.get("temp") is not None and st.attributes.get("temperature") is not None
-                and abs(float(st.attributes["temperature"]) - float(rt["temp"])) >= 0.5)
+                rt.get("temp") is not None and dev_t is not None
+                and abs(float(dev_t) - float(rt["temp"])) > step / 2 + 0.01)
             if changed and now - sent_at <= OWN_GRACE:
-                return                      # our own command may still be on its way – look again next minute
+                return                      # our own command may still be on its way
             if changed:
-                _LOGGER.info("SmartHeat: %s wurde von Hand verstellt – SmartHeat hält sich 3 Stunden raus", eid)
+                _LOGGER.info("SmartHeat: %s wurde von Hand verstellt (%s, %s °C) – SmartHeat hält sich 3 Stunden raus",
+                             eid, st.state, dev_t)
                 rt.clear()
                 rt["hands_off"] = (now + HANDS_OFF).isoformat()
                 self.decisions[uid] = {"reason": "manual", "mode": st.state}
@@ -177,38 +254,78 @@ class AcController:
         if self._hands_off(uid):
             self.decisions[uid] = {"reason": "manual", "mode": st.state}
             return
-        if not rt.get("running") and st.state not in ("off",):
-            # running by hand (not started by SmartHeat): leave it alone
-            self.decisions[uid] = {"reason": "manual", "mode": st.state}
+        if not rt.get("running") and st.state != "off":
+            # switched on by somebody else (remote, app): leave it alone
+            self.decisions[uid] = {"reason": "foreign", "mode": st.state}
             return
-        d = decide_unit(self.inputs(unit, now))
-        self.decisions[uid] = {"reason": d.reason, "mode": d.mode, "target": d.target}
+        inputs = self.inputs(unit, now)
+        d = decide_unit(inputs)
+        last = dt_util.parse_datetime(rt["sent_at"]) if rt.get("sent_at") else None
+        started = dt_util.parse_datetime(rt["started"]) if rt.get("started") else None
+        stopped = dt_util.parse_datetime(self.rt.get(f"{uid}_stopped")) if self.rt.get(f"{uid}_stopped") else None
+        min_run = timedelta(minutes=float(s["ac_min_run"]))
+        min_pause = timedelta(minutes=float(s["ac_min_pause"]))
         if d.mode is None:
+            self.decisions[uid] = {"reason": None, "mode": None, "target": None}
             if rt.get("running"):
+                # keep it running for the minimum time – on/off every few minutes wears it out
+                if not inputs.window_open and started and now - started < min_run:
+                    self.decisions[uid] = {"reason": rt["running"].split(":")[1], "mode": rt["running"].split(":")[0],
+                                           "target": rt.get("target"), "finishing": True}
+                    return
+                await self._silence(unit)
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": "off"})
+                self._cmd(uid, now)
                 rt.clear()
+                self.rt[f"{uid}_stopped"] = now.isoformat()
                 self.manager.store.async_delay_save_runtime()
                 await self._evaluate_rooms(unit)
             return
-        want = f"{d.mode}:{d.reason}"
+        self.decisions[uid] = {"reason": d.reason, "mode": d.mode, "target": d.target}
         modes = st.attributes.get("hvac_modes") or []
         if d.mode not in modes:
             self.decisions[uid]["error"] = f"Gerät kann nicht „{d.mode}“"
             return
-        need_mode = st.state != d.mode
-        need_temp = st.attributes.get("temperature") is None or abs(float(st.attributes["temperature"]) - d.target) >= 0.25
-        if need_mode:
+        want = f"{d.mode}:{d.reason}"
+        if not rt.get("running"):
+            if stopped and now - stopped < min_pause:
+                self.decisions[uid]["waiting"] = True     # short pause after the last run
+                return
+            setpoint = self._setpoint(unit, st, d.mode, d.target, inputs.avg_cur)
+            await self._silence(unit)
             await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": d.mode})
-        if need_temp or need_mode:
-            await self._call("set_temperature", {"entity_id": eid, "temperature": d.target})
-        changed = rt.get("running") != want
-        if need_mode or need_temp or changed:
-            rt.update({"running": want, "temp": d.target, "sent_at": now.isoformat()})
+            await self._call("set_temperature", {"entity_id": eid, "temperature": setpoint})
+            await self._silence(unit)
+            self._cmd(uid, now, 2)
+            rt.update({"running": want, "temp": setpoint, "target": d.target, "sent_at": now.isoformat(),
+                       "started": now.isoformat()})
             self.manager.store.async_delay_save_runtime()
-        if changed:
             await self._evaluate_rooms(unit)
-            self.manager.hass.bus.async_fire("smartheat_event", {"type": "ac", "unit": uid, "mode": d.mode, "reason": d.reason})
+            self.hass.bus.async_fire("smartheat_event", {"type": "ac", "unit": uid, "mode": d.mode, "reason": d.reason})
+            self._count(unit, d.mode, d.reason, now)
+            return
+        # running: change the AC only for clear reasons, and not often (every command beeps)
+        mode_change = rt["running"].split(":")[0] != d.mode
+        setpoint = self._setpoint(unit, st, d.mode, d.target, inputs.avg_cur) if mode_change else rt.get("temp")
+        target_moved = rt.get("target") is not None and abs(float(rt["target"]) - d.target) >= 1.0
+        if mode_change or (target_moved and last and now - last >= timedelta(minutes=30)):
+            setpoint = self._setpoint(unit, st, d.mode, d.target, inputs.avg_cur)
+            await self._silence(unit)
+            if mode_change:
+                await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": d.mode})
+            await self._call("set_temperature", {"entity_id": eid, "temperature": setpoint})
+            self._cmd(uid, now, 2 if mode_change else 1)
+            rt.update({"temp": setpoint, "target": d.target, "sent_at": now.isoformat()})
+        if rt.get("running") != want:
+            rt["running"] = want                 # reason changed (e.g. support -> sun): no command needed
+            await self._evaluate_rooms(unit)
+        self.manager.store.async_delay_save_runtime()
         self._count(unit, d.mode, d.reason, now)
+
+    def _cmd(self, uid: str, now: datetime, n: int = 1) -> None:
+        days = self.manager.store.runtime.setdefault("ac_days", {})
+        day = days.setdefault(now.date().isoformat(), {})
+        day["commands"] = day.get("commands", 0) + n
 
     def _count(self, unit: dict, mode: str, reason: str | None, now: datetime) -> None:
         days = self.manager.store.runtime.setdefault("ac_days", {})
@@ -243,7 +360,11 @@ class AcController:
                           "state": st.state if st else None,
                           "set_temp": st.attributes.get("temperature") if st else None,
                           "reason": d.get("reason"), "mode": d.get("mode"), "target": d.get("target"),
-                          "error": d.get("error"), "hands_off": (self.rt.get(u["id"]) or {}).get("hands_off")})
+                          "error": d.get("error"), "hands_off": (self.rt.get(u["id"]) or {}).get("hands_off"),
+                          "waiting": d.get("waiting"), "finishing": d.get("finishing"),
+                          "ac_current": st.attributes.get("current_temperature") if st else None,
+                          "setpoint": (self.rt.get(u["id"]) or {}).get("temp"),
+                          "beep_entity": self._beep_entity(u)})
         days = self.manager.store.runtime.get("ac_days", {})
         today = days.get(now.date().isoformat(), {})
         return {"units": units, "costs": self.costs(), "today": today,

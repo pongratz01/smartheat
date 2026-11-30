@@ -1,5 +1,13 @@
 # SmartHeat – Änderungen
 
+## 0.16.2
+- **Behoben: Klimaanlage piepste fast dauernd.** Die Anlage stellt nur ganze Grad ein; SmartHeat schickte z. B. 20,7 °C, las 21 °C zurück und schickte jede Minute erneut. Jetzt wird auf die Schrittweite der Anlage gerundet, während des Laufs fast nichts mehr geschickt (Sollwert nur bei ≥ 1 °C Änderung, höchstens alle 30 Minuten), Mindestlaufzeit 30 und Mindestpause 20 Minuten.
+- **Behoben: „wird gerade von Hand bedient“, obwohl niemand etwas gemacht hat** – Folge derselben Rundung.
+- **Behoben: Klimaanlage heizte, obwohl die Räume schon wärmer als das Ziel waren.** „Günstiger als Öl“ schaltet jetzt nur ein, wenn die Räume mindestens 0,3 °C unter dem Ziel sind, und aus, wenn sie 0,3 °C darüber sind.
+- **Fühler unter der Decke:** Die Anlage misst oben deutlich mehr als im Raum (z. B. 26,5 statt 21,5 °C) und lief deshalb gar nicht. SmartHeat misst den Unterschied beim Einschalten und schlägt ihn auf den Sollwert auf (oder fester Zuschlag pro Anlage).
+- **Signalton:** Wird eine Anlage eingeschaltet – von SmartHeat oder per Fernbedienung –, schaltet SmartHeat ihren „Signalton“-Schalter wieder aus (wird automatisch am Gerät gefunden).
+- Eine Anlage, die nicht von SmartHeat eingeschaltet wurde, bleibt unangetastet und wird auch so angezeigt.
+
 ## 0.16.1
 - **Lüften nicht mehr lästig:** „Genug gelüftet“ kommt erst, wenn die Werte im Raum wirklich passen – SmartHeat rechnet aus, wie feucht der Raum nach dem Aufwärmen sein wird (und prüft CO₂). Kühlt der Raum zu stark ab oder bringt längeres Lüften nichts mehr, kommt „Bitte Fenster schließen“.
 - Nach dem Lüften gibt es eine Ruhezeit (Standard 2 Stunden), weil Wände und Möbel noch Feuchte abgeben. Eine Empfehlung muss außerdem 15 Minuten anhalten, und es gibt höchstens 4 pro Raum und Tag (beides einstellbar unter Einstellungen → Allgemein → Raumklima).

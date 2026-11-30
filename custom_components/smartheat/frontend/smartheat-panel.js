@@ -546,8 +546,17 @@ class SmartHeatPanel extends HTMLElement {
     const n = (k, label, help, unit, attrs = "") => `<span class="lbl">${label}${help ? `<small>${help}</small>` : ""}</span><span><input type="number" data-act="gset" data-k="${k}" value="${s[k] ?? ""}" ${attrs}> ${unit}</span>`;
     const sw = (k, label, help) => `<span class="lbl">${label}<small>${help}</small></span><label class="switch"><input type="checkbox" data-act="gset" data-k="${k}" ${s[k] !== false ? "checked" : ""}><span></span></label>`;
     const status = (u) => { const x = (acs.units || []).find((y) => y.id === u.id); if (!x) return "";
-      const what = { pv: "heizt mit Sonnenstrom", cheaper: "heizt – günstiger als Öl", support: "hilft den Heizkörpern", cool: "kühlt", cool_pv: "kühlt mit Sonnenstrom", manual: "wird gerade von Hand bedient – SmartHeat hält sich raus" }[x.reason];
-      return `<p class="sub" style="margin:8px 0 0">${x.avg != null ? `Räume im Schnitt ${deg(x.avg)}${x.avg_target != null ? `, Ziel ${deg(x.avg_target)}` : ""} · ` : ""}${what ? `<b>${what}</b>${x.target != null ? ` (${deg(x.target)})` : ""}` : "aus – gerade nicht nötig"}${x.window ? " · Fenster offen" : ""}${x.error ? ` · ${esc(x.error)}` : ""}</p>`; };
+      const what = { pv: "heizt mit Sonnenstrom", cheaper: "heizt – günstiger als Öl", support: "hilft den Heizkörpern", cool: "kühlt", cool_pv: "kühlt mit Sonnenstrom",
+        manual: `wurde von Hand verstellt – SmartHeat hält sich bis ${x.hands_off ? new Date(x.hands_off).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " Uhr" : "später"} raus`,
+        foreign: "läuft, aber nicht von SmartHeat gestartet – bleibt unangetastet" }[x.reason];
+      const parts = [];
+      if (x.avg != null) parts.push(`Räume im Schnitt ${deg(x.avg)}${x.avg_target != null ? `, Ziel ${deg(x.avg_target)}` : ""}`);
+      parts.push(what ? `<b>${what}</b>` : x.waiting ? "kurze Pause nach dem letzten Lauf" : "aus – gerade nicht nötig");
+      if (x.finishing) parts.push("läuft noch bis zur Mindestlaufzeit");
+      if (x.setpoint != null && ["pv", "cheaper", "support", "cool", "cool_pv"].includes(x.reason)) parts.push(`an der Anlage ${deg(x.setpoint)} eingestellt${x.ac_current != null ? ` (ihr eigener Fühler misst ${deg(x.ac_current)})` : ""}`);
+      if (x.window) parts.push("Fenster offen");
+      if (x.error) parts.push(esc(x.error));
+      return `<p class="sub" style="margin:8px 0 0">${parts.join(" · ")}</p>`; };
     const unitCard = (u, i) => `<div class="therm" style="padding:14px 0;border-bottom:1px solid var(--line)">
       <div class="rows">
         <span class="lbl">Gerät</span><select data-act="acu" data-i="${i}" data-k="entity">${climates.map((e) => `<option value="${esc(e)}" ${u.entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}${climates.includes(u.entity) ? "" : `<option selected value="${esc(u.entity)}">${esc(u.entity)}</option>`}</select>
@@ -562,11 +571,13 @@ class SmartHeatPanel extends HTMLElement {
         <span class="lbl">Kühlen<small>Außerhalb der Heizsaison, wenn es zu warm wird</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="cool" ${u.cool !== false ? "checked" : ""}><span></span></label>
         <span class="lbl">Sonnenstrom nutzen<small>Bei Überschuss heizen bzw. vorkühlen</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="pv" ${u.pv !== false ? "checked" : ""}><span></span></label>
         <span class="lbl">Leistung<small>Für Sonnenstrom und Kosten</small></span><span><input type="number" min="200" max="5000" step="50" data-act="acu" data-i="${i}" data-k="power" value="${u.power || 900}"> W</span>
+        <span class="lbl">Zuschlag zum Sollwert<small>Der Fühler der Klimaanlage hängt oben unter der Decke und misst mehr als im Raum. Leer = SmartHeat misst den Unterschied beim Einschalten selbst. Nur beim Heizen.</small></span><span><input type="number" min="0" max="6" step="1" data-act="acu" data-i="${i}" data-k="offset" value="${u.offset ?? ""}" placeholder="auto"> °C</span>
+        <span class="lbl">Signalton nach dem Einschalten ausschalten<small>${(() => { const x = (acs.units || []).find((y) => y.id === u.id); return x && x.beep_entity ? `Schalter gefunden: ${esc(this.name(x.beep_entity))}` : "Kein Signalton-Schalter am Gerät gefunden"; })()}</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="beep" ${u.beep !== false ? "checked" : ""}><span></span></label>
       </div>${status(u)}
       <div style="text-align:right;margin-top:8px"><button class="btn ghost" data-act="acudel" data-i="${i}">Entfernen</button></div></div>`;
     const c = acs.costs || {};
     return `<div class="card"><span class="h2">Klimaanlagen</span>
-      <p class="hint">Eine Klimaanlage für mehrere Räume (z. B. ein Stockwerk): SmartHeat nimmt den Durchschnitt dieser Räume. Im Winter heizt sie mit – bei Sonnenstrom, wenn sie günstiger als Öl ist, oder wenn die Heizkörper es nicht schaffen. Im Sommer (Heizsaison aus) kühlt sie. Bedient jemand die Anlage selbst, hält sich SmartHeat 3 Stunden raus.</p>
+      <p class="hint">Eine Klimaanlage für mehrere Räume (z. B. ein Stockwerk): SmartHeat nimmt den Durchschnitt dieser Räume. Im Winter heizt sie mit – bei Sonnenstrom, wenn sie günstiger als Öl ist, oder wenn die Heizkörper es nicht schaffen. Im Sommer (Heizsaison aus) kühlt sie. SmartHeat schaltet nur ein, wenn die Räume die Wärme wirklich brauchen, lässt die Anlage dann mindestens ${s.ac_min_run} Minuten laufen und schickt währenddessen fast keine Befehle (jeder Befehl piepst). Bedient jemand die Anlage selbst, hält sich SmartHeat 3 Stunden raus.</p>
       ${units.map(unitCard).join("") || `<p class="sub">Noch keine Klimaanlage eingetragen.</p>`}
       <button class="btn" style="margin-top:12px" data-act="acuadd" ${climates.length ? "" : "disabled"}>Klimaanlage hinzufügen</button>${climates.length ? "" : `<span class="sub" style="margin-left:8px">Kein Gerät mit Kühlbetrieb gefunden.</span>`}
     </div>
@@ -575,6 +586,8 @@ class SmartHeatPanel extends HTMLElement {
       <div class="rows">
         ${n("ac_support_gap", "Mithelfen, wenn die Räume so weit unter dem Ziel sind", "Im Schnitt", "°C", 'step="0.5" min="0.5" max="5"')}
         ${n("ac_support_minutes", "… und das so lange", "", "Minuten", 'min="0" max="180" step="5"')}
+        ${n("ac_min_run", "Mindestlaufzeit", "Einmal eingeschaltet, läuft die Anlage so lange (außer bei offenem Fenster)", "Minuten", 'min="10" max="120" step="5"')}
+        ${n("ac_min_pause", "Mindestpause", "Danach frühestens wieder einschalten", "Minuten", 'min="5" max="120" step="5"')}
         ${n("ac_min_outdoor", "Nicht heizen unter", "Darunter arbeitet die Klimaanlage kaum noch wirtschaftlich", "°C draußen", 'step="1" min="-25" max="10"')}
         ${n("power_price", "Strompreis", "", "€/kWh", 'step="0.01" min="0" max="2"')}
         <span class="lbl">Strompreis aus Sensor<small>Optional, z. B. bei dynamischem Tarif</small></span><select data-act="gset" data-k="power_price_entity"><option value="">keiner</option>${Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.")).sort().map((e) => `<option value="${esc(e)}" ${s.power_price_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
@@ -1856,7 +1869,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           await this._saveUnits([...(this.config.settings.ac_units || []), { entity: e, name: this.name(e), rooms: [], heat_mode: "support", cool: true, pv: true, power: 900 }]); break; }
         case "acudel": { const u = [...(this.config.settings.ac_units || [])]; u.splice(Number(el.dataset.i), 1); await this._saveUnits(u); break; }
         case "acu": { const u = (this.config.settings.ac_units || []).map((x) => ({ ...x })); const x = u[Number(el.dataset.i)]; const k = el.dataset.k;
-          x[k] = el.type === "checkbox" ? el.checked : k === "power" ? Number(el.value) : el.value; await this._saveUnits(u); break; }
+          x[k] = el.type === "checkbox" ? el.checked : k === "power" ? Number(el.value) : k === "offset" ? (el.value === "" ? null : Number(el.value)) : el.value; await this._saveUnits(u); break; }
         case "acuroom": { const u = (this.config.settings.ac_units || []).map((x) => ({ ...x, rooms: [...(x.rooms || [])] })); const x = u[Number(el.dataset.i)];
           x.rooms = el.checked ? [...new Set([...x.rooms, el.dataset.r])] : x.rooms.filter((r) => r !== el.dataset.r); await this._saveUnits(u); break; }
         case "acufloor": { const f = (this.status.house.floors || []).find((y) => y.floor_id === el.dataset.floor); if (!f) break;

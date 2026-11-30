@@ -357,11 +357,17 @@ def test_ac_decisions_and_costs():
     # keeps helping until nearly there, then stops
     assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.7}, running="heat:support")).reason == "support"
     assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.9}, running="heat:support")).mode is None
-    # cheaper than oil -> heats as main source (only with someone at home)
-    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.8}, heat_mode="cheaper", cheaper=True)).reason == "cheaper"
-    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.8, "someone_home": False}, heat_mode="cheaper", cheaper=True)).mode is None
+    # cheaper than oil -> heats as main source (only with someone at home) – but only when needed
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.6}, heat_mode="cheaper", cheaper=True)).reason == "cheaper"
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.8}, heat_mode="cheaper", cheaper=True)).mode is None
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 21.2}, heat_mode="cheaper", cheaper=True, running="heat:cheaper")).reason == "cheaper"
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 21.3}, heat_mode="cheaper", cheaper=True, running="heat:cheaper")).mode is None
+    # reported case: rooms 21.5 °C, target 20.7 °C -> must not heat
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 21.5, "avg_target": 20.7}, heat_mode="cheaper", cheaper=True)).mode is None
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.6, "someone_home": False}, heat_mode="cheaper", cheaper=True)).mode is None
     # solar first, with boost
     assert decide_unit(UnitInputs(**base, pv_on=True)).target == 22.0
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 21.8}, pv_on=True)).mode is None
     # too cold outside, window open
     assert decide_unit(UnitInputs(**base, gap_long_enough=True, outdoor=-20)).mode is None
     assert decide_unit(UnitInputs(**{**base, "window_open": True}, gap_long_enough=True)).mode is None

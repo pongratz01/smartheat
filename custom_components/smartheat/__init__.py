@@ -201,6 +201,22 @@ class SmartHeatManager:
                 data.update(name=self.returning.name, eta=self.returning.eta_minutes)
             self.async_fire_event(self.presence, None, **data)
 
+    def _track_ac_units(self) -> None:
+        """Beep off whenever an AC is switched on (by anyone)."""
+        if getattr(self, "_ac_unsub", None):
+            self._ac_unsub()
+            self._ac_unsub = None
+        units = self.ac.units()
+        if not units:
+            return
+
+        async def _changed(event) -> None:
+            unit = next((u for u in self.ac.units() if u["entity"] == event.data["entity_id"]), None)
+            if unit:
+                await self.ac.async_on_ac_change(unit, event.data.get("old_state"), event.data.get("new_state"))
+
+        self._ac_unsub = async_track_state_change_event(self.hass, [u["entity"] for u in units], _changed)
+
     # ------------------------------------------------------------- guests
     def guest_until(self, now: datetime | None = None) -> datetime | None:
         """Guest mode active until … (panel/service/notification, or a helper switch)."""
@@ -857,9 +873,13 @@ class SmartHeatManager:
         if persons:
             self._unsubs.append(async_track_state_change_event(self.hass, persons, self._on_person))
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_notify_action))
+        self._track_ac_units()
         self.update_presence()
 
     async def async_stop(self) -> None:
+        if getattr(self, "_ac_unsub", None):
+            self._ac_unsub()
+            self._ac_unsub = None
         if self._vac_unsub:
             self._vac_unsub()
             self._vac_unsub = None
@@ -922,6 +942,8 @@ class SmartHeatManager:
         await self.store.async_save()
         self.update_outdoor()
         self._track_vacation_entity()
+        if "ac_units" in settings:
+            self._track_ac_units()
         self._free_checked = None
         await self.async_update_free_days()
         self.update_presence()

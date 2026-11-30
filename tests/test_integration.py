@@ -857,6 +857,7 @@ async def test_no_false_manual_and_stable_presence(hass, setup, freezer):
     assert room.override and room.override["temp"] == 23.5 and room.override["source"] == "device"
     await room.async_clear_override()           # what the "Zurück zum Plan" button calls
     await hass.async_block_till_done()
+    plan_t = room.decision.temp                  # the plan may have moved on in the meantime
     assert room.override is None and hass.states.get("climate.bad_trv").attributes["temperature"] == plan_t
     set_state("heat", 23.5)                        # old value reported once more
     await hass.async_block_till_done()
@@ -1175,41 +1176,57 @@ async def test_guest_mode_notification_buttons_cost_split(hass, setup, freezer):
 
 
 async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
-    """One AC for the ground floor: helps heating, heats when cheaper, cools in summer."""
+    """Midea/Kaysun: whole degrees, own sensor under the ceiling, beeps on every command."""
     area, calls, client, set_state, ws_factory = setup
     mgr = hass.data[DOMAIN]["manager"]
+    from homeassistant.helpers import device_registry as dr
     from custom_components.smartheat.websocket import _clean_room
+    from custom_components.smartheat.ac_control import normalize_units
     reg = er.async_get(hass)
     t = reg.async_get_or_create("sensor", "test", "eg_t", suggested_object_id="eg_raum")
     reg.async_update_entity(t.entity_id, area_id=area.id)
+    # AC device with its beep switch
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("midea", "ac1")})
+    reg.async_get_or_create("climate", "midea", "ac1", suggested_object_id="klima_eg", device_id=dev.id)
+    reg.async_get_or_create("switch", "midea", "ac1_beep", suggested_object_id="klima_eg_signalton", device_id=dev.id,
+                            original_name="Signalton")
 
     def room_temp(v):
         hass.states.async_set("sensor.eg_raum", str(v), {"device_class": "temperature", "unit_of_measurement": "°C"})
 
-    ac = {"state": "off", "temperature": 22.0}
+    ac = {"state": "off", "temperature": 22.0, "current": 24.0}
     ac_calls = []
 
     def ac_state():
         hass.states.async_set("climate.klima_eg", ac["state"], {
-            "hvac_modes": ["off", "heat", "cool", "fan_only"], "temperature": ac["temperature"], "friendly_name": "Klima EG"})
+            "hvac_modes": ["off", "heat", "cool", "fan_only"], "temperature": ac["temperature"],
+            "current_temperature": ac["current"], "target_temp_step": 1, "min_temp": 17, "max_temp": 30,
+            "friendly_name": "Klima EG"})
 
     async def ac_svc(call):
         ac_calls.append((call.service, dict(call.data)))
         if call.service == "set_hvac_mode":
             ac["state"] = call.data["hvac_mode"]
+            if call.data["hvac_mode"] != "off":
+                hass.states.async_set("switch.klima_eg_signalton", "on")   # beep comes back with power
         else:
-            ac["temperature"] = call.data["temperature"]
+            ac["temperature"] = round(call.data["temperature"])            # the device rounds
         ac_state()
+
+    async def sw_off(call):
+        hass.states.async_set("switch.klima_eg_signalton", "off")
 
     hass.services.async_register("climate", "set_hvac_mode", ac_svc)
     hass.services.async_register("climate", "set_temperature", ac_svc)
+    hass.services.async_register("switch", "turn_off", sw_off)
+    hass.states.async_set("switch.klima_eg_signalton", "on")
     ac_state()
     room_temp(19.0)
     flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
     room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
         "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "night_setback": {"enabled": False},
         "overshoot_protect": False}), push_schedule=False)
-    from custom_components.smartheat.ac_control import normalize_units
     await mgr.async_save_settings({"ac_units": normalize_units([{"entity": "climate.klima_eg", "name": "Klima EG",
                                                                  "rooms": [area.id], "heat_mode": "support"}]),
                                    "ac_support_minutes": 10, "presence_enabled": False})
@@ -1224,28 +1241,44 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     await tick(5)
     assert ac["state"] == "off"
     await tick(7)
-    assert ac["state"] == "heat" and ac["temperature"] == 21.0
+    assert ac["state"] == "heat"
+    # its sensor reads 5 °C more than the rooms (24 vs 19) -> set point 21 + 5 = 26, else it would idle
+    assert ac["temperature"] == 26
+    assert hass.states.get("switch.klima_eg_signalton").state == "off"          # beep switched off again
     assert room.status()["ac_unit"]["reason"] == "support"
+    # device rounded / reports whole degrees: no "von Hand", and no stream of commands
+    n = len(ac_calls)
+    await tick(20)
+    assert len(ac_calls) == n, ac_calls[n:]
     assert mgr.house_status()["ac"]["units"][0]["reason"] == "support"
+    # warm enough -> off, but only after the minimum run time (30 min)
     room_temp(20.9)
     await tick()
+    assert ac["state"] == "heat"                                                 # ran only ~21 min so far
+    await tick(10)
+    assert ac["state"] == "off"
+    # ... and not on again right away
+    room_temp(19.0)
+    await tick(15)
     assert ac["state"] == "off"
 
-    # heat from the AC cheaper than oil (mild weather) -> AC is the main source, radiators lower
+    # reported case: rooms warmer than target -> "cheaper" must NOT switch it on
     hass.states.async_set("sensor.aussen", "10", {"device_class": "temperature", "unit_of_measurement": "°C"})
     await mgr.async_save_settings({"ac_units": normalize_units([{"entity": "climate.klima_eg", "name": "Klima EG",
                                                                  "rooms": [area.id], "heat_mode": "cheaper"}]),
-                                   "outdoor_entity": "sensor.aussen", "oil_price": 1.10, "power_price": 0.25})
+                                   "oil_price": 1.10, "power_price": 0.25})
+    room_temp(21.5)
+    await tick(30)
+    assert mgr.ac.costs()["cheaper"] and ac["state"] == "off"
+    room_temp(20.5)                                                               # needs heat -> cheaper
     await tick(2)
-    assert mgr.ac.costs()["cheaper"]
-    assert ac["state"] == "heat" and ac["temperature"] == 21.0
-    assert room.decision.reason == "pv" and room.decision.temp == 19.0
+    assert ac["state"] == "heat" and room.decision.reason == "pv"
     # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
-    ac["temperature"] = 23.0
+    ac["temperature"] = 18
     ac_state()
     await tick(3)
     assert mgr.house_status()["ac"]["units"][0]["reason"] == "manual"
-    assert ac["temperature"] == 23.0 and room.decision.reason != "pv"
+    assert ac["temperature"] == 18 and room.decision.reason != "pv"
     mgr.store.runtime["ac"].clear()
     ac["state"] = "off"
     ac_state()
@@ -1255,13 +1288,19 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     await mgr.async_save_settings({"season_entity": "input_boolean.heizsaison"})
     room_temp(26.2)
     await tick(2)
-    assert ac["state"] == "cool" and ac["temperature"] == 24.0
+    assert ac["state"] == "cool" and ac["temperature"] == 24
     hass.states.async_set("binary_sensor.bad_fenster", "on", {"device_class": "window"})
     await hass.async_block_till_done()
     await tick(2)
-    assert ac["state"] == "off"
+    assert ac["state"] == "off"                                                  # window: off at once
     days = mgr.house_status()["ac"]["today"]
-    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0
+    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0 and days["commands"] <= 12
+    # switched on with the remote: the beep is switched off as well
+    hass.states.async_set("switch.klima_eg_signalton", "on")
+    ac["state"] = "cool"
+    ac_state()
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.klima_eg_signalton").state == "off"
 
 
 async def test_ventilation_not_annoying(hass, setup, freezer):

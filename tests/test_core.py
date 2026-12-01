@@ -399,3 +399,20 @@ def test_airing_check():
     # CO2 must be down too
     assert airing_check(21, 5, 8, 20, 45, 60, co2_now=1100).result is None
     assert airing_check(21, 5, 8, 20, 45, 60, co2_now=700).result == "done"
+
+
+def test_ventilation_uses_outdoor_air():
+    from custom_components.smartheat.climate_calc import mould_risk, ventilation_advice
+    # winter, even rain at 100 %: cold air holds little water -> airing dries, with expected result
+    a = ventilation_advice(21, 68, 2, 100, 60)
+    assert a.recommended and a.rh_after < 45 and "Danach etwa" in a.reason
+    # muggy summer day: more water outside than inside -> useless
+    a = ventilation_advice(23, 65, 27, 70, 60)
+    assert not a.recommended and a.level == "useless"
+    # mild and damp: helps only a little -> no nagging
+    a = ventilation_advice(20, 63, 15, 80, 60)
+    assert not a.recommended and a.level == "little" and a.rh_after > 58
+    # cool cellar/workshop in summer: warm humid air would condense on the walls
+    m = mould_risk(16, 70, 25)
+    a = ventilation_advice(16, 70, 25, 75, 60, m)
+    assert not a.recommended and a.level == "harmful"

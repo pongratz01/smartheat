@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.16.4
+- **Lüften mit Blick nach draußen verfeinert:** SmartHeat rechnet jetzt aus, wie feucht der Raum nach dem Lüften wäre (mit Außentemperatur und Außenfeuchte). Bringt Lüften kaum etwas (z. B. mild und feucht), kommt keine Empfehlung mehr, sondern der Hinweis „Lüften bringt gerade wenig“.
+- **Warnung für kühle Räume im Sommer** (Keller, Werkstatt): Ist die Außenluft so warm und feucht, dass sie an den kühlen Wänden kondensieren würde, rät SmartHeat vom Lüften ab.
+- Die Lüften-Empfehlung nennt jetzt das erwartete Ergebnis, z. B. „Danach etwa 45 %“.
+
 ## 0.16.3
 - **Behoben: Im Verlauf stand „Sonnenstrom“, obwohl die Klimaanlage nur heizte, weil sie günstiger als Öl ist.** Das hat jetzt einen eigenen Eintrag: „Klimaanlage heizt (günstiger als Öl)“.
 - **Behoben: Heizkörper wurden auch dann zurückgenommen, wenn die Klimaanlage gerade gar nicht lief** (z. B. in der Pause zwischen zwei Läufen). Jetzt nur noch, solange sie wirklich heizt.

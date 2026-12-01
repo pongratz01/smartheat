@@ -1408,6 +1408,7 @@ class RoomController:
             "ventilation": (
                 {"recommended": self.advice.recommended, "level": self.advice.level,
                  "reason": self.advice.reason, "minutes": self.advice.minutes,
+                 "rh_after": self.advice.rh_after, "outdoor_known": self.manager.outdoor_humidity is not None,
                  "rest_until": r.isoformat() if (r := self.ventilation_rest_until()) else None,
                  "airing": ({"since": self._airing["start"].isoformat(), "planned": self._airing["planned"],
                              "rh_after": self._airing.get("rh_after"), "done": self._airing["sent"]}

@@ -898,7 +898,10 @@ class SmartHeatPanel extends HTMLElement {
         : ["blue", "window", "Es wird gelüftet …", `SmartHeat prüft die Werte und sagt Bescheid, wenn es reicht (geplant etwa ${v.airing.planned} Minuten).${v.airing.rh_after != null ? ` Nach dem Aufwärmen gerade etwa ${Math.round(v.airing.rh_after)} %.` : ""}`])
       : v.recommended && v.rest_until ? ["sage", "clock", "Gerade gelüftet – die Werte pendeln sich ein", `Wände und Möbel geben nach dem Lüften noch Feuchte ab. Die nächste Empfehlung kommt frühestens um ${hhmmL(v.rest_until)} Uhr.`]
       : v.recommended ? [v.level === "urgent" ? "warn" : "blue", "window", "Lüften empfohlen", v.reason]
-      : v.level === "useless" ? ["sage", "drop", "Lieber nicht lüften", v.reason] : ["sage", "check", "Alles im grünen Bereich", "Die Luftfeuchtigkeit ist angenehm."];
+      : v.level === "useless" ? ["sage", "drop", "Lieber nicht lüften", v.reason]
+      : v.level === "harmful" ? ["warn", "drop", "Fenster besser zu lassen", v.reason]
+      : v.level === "little" ? ["sage", "drop", "Lüften bringt gerade wenig", v.reason]
+      : ["sage", "check", "Alles im grünen Bereich", v.outdoor_known === false ? "Die Luftfeuchtigkeit ist angenehm. (Ohne Außenfeuchte kann SmartHeat nicht prüfen, ob Lüften trocknen würde – Wetterdienst oder Außensensor unter Einstellungen → Allgemein.)" : "Die Luftfeuchtigkeit ist angenehm."];
     const mouldTxt = { low: ["sage", "Gering", "Die Wände sind warm genug, Schimmel hat kaum eine Chance."], elevated: ["warn", "Erhöht", "An kalten Ecken und hinter Möbeln kann es auf Dauer feucht werden. Regelmäßig lüften."], high: ["bad", "Hoch", "An kalten Wandstellen wird es so feucht, dass Schimmel wachsen kann. Lüften und nicht zu kühl werden lassen."] }[m.level] || ["sage", "–", ""];
     const pos = Math.min(100, Math.max(0, s.current_humidity));
     const openMin = s.window_raw_open_since ? (Date.now() - new Date(s.window_raw_open_since)) / 6e4 : null;

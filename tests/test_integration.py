@@ -840,12 +840,13 @@ async def test_no_false_manual_and_stable_presence(hass, setup, freezer):
     assert hass.states.get("climate.bad_trv").attributes["temperature"] == plan_t   # re-asserted
 
     # 2) the device's own backup schedule switching is no manual change either
-    local = dt_util.as_local(dt_util.now())
     from custom_components.smartheat.device_schedule import device_schedule_temps
     payload = room.device_schedule_payloads()[0]["payload"]
+    await tick(25)                                   # outside the echo window
+    local = dt_util.as_local(dt_util.now())
+    plan_t = room.decision.temp
     dev_t = sorted(device_schedule_temps("aqara_e1", payload, local.weekday(), local.hour * 60 + local.minute))[0]
-    if abs(dev_t - plan_t) > 0.05:
-        await tick(25)                               # outside the echo window
+    if abs(dev_t - plan_t) > 0.05 and abs(dev_t - 16.0) > 0.05:  # not the away value (echo)
         set_state("heat", dev_t)
         await hass.async_block_till_done()
         assert room.override is None

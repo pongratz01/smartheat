@@ -61,11 +61,15 @@ def mould_risk(t_in: float, rh_in: float, t_out: float | None, insulation: str =
 @dataclass
 class VentilationAdvice:
     recommended: bool
-    level: str            # "none" | "suggested" | "urgent" | "useless"
+    level: str            # "none" | "suggested" | "urgent" | "useless" | "little" | "harmful"
     reason: str
     minutes: int
     abs_in: float
     abs_out: float | None
+    rh_after: float | None = None   # expected humidity after airing, once the room is warm again
+
+
+AIR_EXCHANGE = 0.7   # share of the room air exchanged by one shock ventilation
 
 
 def airing_minutes(t_out: float | None) -> int:
@@ -104,11 +108,30 @@ def ventilation_advice(
     too_humid = rh_in >= rh_max or (mould is not None and mould.level != "low")
     if not too_humid:
         return VentilationAdvice(False, "none", "Luftfeuchtigkeit ist im grünen Bereich.", 0, abs_in, abs_out)
-    if abs_out is not None and abs_out >= abs_in - 0.5:
-        return VentilationAdvice(
-            False, "useless",
-            "Draußen ist die Luft gerade feuchter – Lüften würde nicht trocknen.", 0, abs_in, abs_out,
-        )
+    rh_after = None
+    if abs_out is not None:
+        # a good airing exchanges roughly 70 % of the air; what is left once the room is warm again:
+        rh_after = round(rh_from_abs(t_in, abs_in - AIR_EXCHANGE * (abs_in - abs_out)), 1)
+        # warm, humid outside air on cool walls (cellar, workshop in summer) -> water on the walls
+        if mould is not None and t_out is not None and rh_out is not None and t_out > mould.surface_temp \
+                and dew_point(t_out, rh_out) >= mould.surface_temp - 0.5:
+            return VentilationAdvice(
+                False, "harmful",
+                f"Draußen ist es warm und feucht (Taupunkt {dew_point(t_out, rh_out):.0f} °C) – die Luft würde an den kühlen "
+                f"Wänden ({mould.surface_temp:.0f} °C) kondensieren. Fenster besser zu lassen, lieber am kühlen Morgen lüften.",
+                0, abs_in, abs_out, rh_after)
+        if abs_out >= abs_in - 0.5:
+            return VentilationAdvice(
+                False, "useless",
+                f"Draußen ist gerade mehr Wasser in der Luft ({abs_out:.1f} g/m³) als drinnen ({abs_in:.1f} g/m³) – ".replace(".", ",")
+                + "Lüften würde nicht trocknen. Das ändert sich meist, wenn es draußen kühler wird.",
+                0, abs_in, abs_out, rh_after)
+        if rh_after > rh_max - 2:
+            return VentilationAdvice(
+                False, "little",
+                f"Lüften bringt gerade wenig: Danach wären es immer noch etwa {round(rh_after)} %. "
+                "Besser lüften, wenn es draußen kühler oder trockener ist.",
+                0, abs_in, abs_out, rh_after)
     urgent = rh_in >= rh_max + 10 or (mould is not None and mould.level == "high")
     minutes = airing_minutes(t_out)
     reason = (
@@ -116,7 +139,9 @@ def ventilation_advice(
         if not (mould and mould.level != "low")
         else f"Schimmelgefahr an kalten Wänden – bitte {minutes} Minuten stoßlüften."
     )
-    return VentilationAdvice(True, "urgent" if urgent else "suggested", reason, minutes, abs_in, abs_out)
+    if rh_after is not None:
+        reason = reason + f" Danach etwa {round(rh_after)} %."
+    return VentilationAdvice(True, "urgent" if urgent else "suggested", reason, minutes, abs_in, abs_out, rh_after)
 
 
 def comfort_word(rh: float | None) -> str | None:

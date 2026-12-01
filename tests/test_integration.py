@@ -1272,13 +1272,13 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     assert mgr.ac.costs()["cheaper"] and ac["state"] == "off"
     room_temp(20.5)                                                               # needs heat -> cheaper
     await tick(2)
-    assert ac["state"] == "heat" and room.decision.reason == "pv"
+    assert ac["state"] == "heat" and room.decision.reason == "ac"
     # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
     ac["temperature"] = 18
     ac_state()
     await tick(3)
     assert mgr.house_status()["ac"]["units"][0]["reason"] == "manual"
-    assert ac["temperature"] == 18 and room.decision.reason != "pv"
+    assert ac["temperature"] == 18 and room.decision.reason != "ac"
     mgr.store.runtime["ac"].clear()
     ac["state"] = "off"
     ac_state()

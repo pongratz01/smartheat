@@ -425,7 +425,8 @@ class SmartHeatPanel extends HTMLElement {
       case "disabled": return { ico: "pause", cls: "", say: "Wird nicht von SmartHeat geregelt", sub: "" };
       case "vacation": return { ico: "suitcase", cls: "cool", say: s.hvac === "off" ? "Urlaub – Heizung aus" : `Urlaub – ${deg(s.target)}`, sub: s.until ? `Bis ${until} Uhr – rechtzeitig warm zur Rückkehr` : "" };
       case "away": return { ico: "person", cls: "cool", say: `Niemand zu Hause – ${deg(s.target)}`, sub: "Heizt wieder, sobald jemand heimkommt" };
-      case "pv": { const u = s.ac_unit || {}; const cheap = u.reason === "cheaper";
+      case "ac":
+      case "pv": { const u = s.ac_unit || {}; const cheap = s.reason === "ac" || u.reason === "cheaper";
         return { ico: cheap ? "flame" : "sun", cls: "heat", say: cheap ? `${u.name || "Klimaanlage"} heizt – günstiger als Öl` : `Sonnenstrom heizt mit der ${u.name || "Klimaanlage"}`, sub: `Heizkörper solange auf ${deg(s.target)}` }; }
       case "season_off": if (s.ac_unit && s.ac_unit.mode === "cool") return { ico: "snow", cls: "cool", say: `${s.ac_unit.name} kühlt auf ${deg(s.ac_unit.target)}`, sub: s.ac_unit.reason === "cool_pv" ? "Mit Sonnenstrom – auch wenn niemand da ist" : "Heizpause – außerhalb der Heizsaison" };
         return { ico: "pause", cls: "", say: "Heizpause – außerhalb der Heizsaison", sub: "Fenster werden ignoriert, Lüftungs- und Schimmelhinweise bleiben aktiv" };
@@ -1151,7 +1152,7 @@ class SmartHeatPanel extends HTMLElement {
     if (!log.length) return "";
     const what = { schedule: "Heizplan", night: "Nachtruhe", override: "Von Hand", boost: "Boost", window: "Fenster offen – Pause",
       away: "Niemand zu Hause", vacation: "Urlaub", preheat: "Vorheizen", summer: "Sommerpause", season_off: "Heizsaison aus",
-      exercise: "Ventilschutz", pv: "Sonnenstrom", room_off: "Raum aus", disabled: "Nicht gesteuert", returning: "Heimweg – vorheizen" };
+      exercise: "Ventilschutz", pv: "Sonnenstrom – Klimaanlage heizt", ac: "Klimaanlage heizt (günstiger als Öl)", room_off: "Raum aus", disabled: "Nicht gesteuert", returning: "Heimweg – vorheizen" };
     return `<div class="card"><span class="h2">Verlauf</span><p class="sub">Was SmartHeat in diesem Raum zuletzt gemacht hat und warum</p>
       <div class="plog">${log.slice().reverse().map((e) => {
         const d = new Date(e.t);

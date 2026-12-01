@@ -27,7 +27,8 @@
           "away": "Nobody home",
           "exercise": "Valve exercise",
           "season_off": "Heating season off",
-          "pv": "Heating with solar power"
+          "pv": "Heating with solar power",
+          "ac": "Air conditioner heats (cheaper than oil)"
         }
       },
       "target": {

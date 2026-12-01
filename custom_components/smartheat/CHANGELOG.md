@@ -1,5 +1,9 @@
 # SmartHeat – Änderungen
 
+## 0.16.3
+- **Behoben: Im Verlauf stand „Sonnenstrom“, obwohl die Klimaanlage nur heizte, weil sie günstiger als Öl ist.** Das hat jetzt einen eigenen Eintrag: „Klimaanlage heizt (günstiger als Öl)“.
+- **Behoben: Heizkörper wurden auch dann zurückgenommen, wenn die Klimaanlage gerade gar nicht lief** (z. B. in der Pause zwischen zwei Läufen). Jetzt nur noch, solange sie wirklich heizt.
+
 ## 0.16.2
 - **Behoben: Klimaanlage piepste fast dauernd.** Die Anlage stellt nur ganze Grad ein; SmartHeat schickte z. B. 20,7 °C, las 21 °C zurück und schickte jede Minute erneut. Jetzt wird auf die Schrittweite der Anlage gerundet, während des Laufs fast nichts mehr geschickt (Sollwert nur bei ≥ 1 °C Änderung, höchstens alle 30 Minuten), Mindestlaufzeit 30 und Mindestpause 20 Minuten.
 - **Behoben: „wird gerade von Hand bedient“, obwohl niemand etwas gemacht hat** – Folge derselben Rundung.

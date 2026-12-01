@@ -88,7 +88,7 @@ class AcController:
             d = room.decision
             if d and d.control and d.hvac == "heat" and d.temp is not None and d.reason not in ("exercise", "season_off"):
                 # while the AC is the main heat source the radiators run lower – use the real target
-                targets.append(d.temp + (float(self.settings["pv_trv_reduce"]) if d.reason == "pv" else 0.0))
+                targets.append(d.temp + (float(self.settings["pv_trv_reduce"]) if d.reason in ("pv", "ac") else 0.0))
         avg = lambda v: round(sum(v) / len(v), 2) if v else None  # noqa: E731
         return avg(curs), avg(targets), window
 
@@ -139,12 +139,20 @@ class AcController:
         until = (self.rt.get(uid) or {}).get("hands_off")
         return bool(until and dt_util.parse_datetime(until) > dt_util.now())
 
-    def reduces_radiators(self, area_id: str) -> bool:
-        """Radiators go lower while the AC is the main heat source (sun or cheaper)."""
+    def reduces_radiators(self, area_id: str) -> str | None:
+        """Radiators go lower while the AC is the main heat source: "pv" (solar) or "ac" (cheaper)."""
         for unit in self.units():
-            if area_id in unit["rooms"] and (self.decisions.get(unit["id"]) or {}).get("reason") in ("pv", "cheaper"):
-                return True
-        return False
+            if area_id in unit["rooms"]:
+                d = self.decisions.get(unit["id"]) or {}
+                running = (self.rt.get(unit["id"]) or {}).get("running") or ""
+                if d.get("waiting") or d.get("error") or not running.startswith("heat"):
+                    continue                # only while the AC really heats – otherwise the radiators do it
+                reason = d.get("reason")
+                if reason == "pv":
+                    return "pv"
+                if reason == "cheaper":
+                    return "ac"
+        return None
 
     async def async_tick(self, now: datetime) -> None:
         units = self.units()

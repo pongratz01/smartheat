@@ -27,7 +27,8 @@
           "away": "Niemand zu Hause",
           "exercise": "Ventilschutz",
           "season_off": "Heizpause",
-          "pv": "Heizt mit Sonnenstrom"
+          "pv": "Heizt mit Sonnenstrom",
+          "ac": "Klimaanlage heizt (günstiger als Öl)"
         }
       },
       "target": {

@@ -446,6 +446,8 @@ class RoomController:
         self.scheduled = scheduled_state(self.schedule, cfg.get("night_setback"), now, self.manager.day_remap)
         # a window/door open in an openly connected room (e.g. the front door in the hall)
         self.window_from = None if self.window_open else self.manager.linked_window_open(self.area_id)
+        # radiators lower while an AC heats: with solar power ("pv") or because it is cheaper ("ac")
+        ac_why = "pv" if self.manager.pv.ac_active(self.area_id) else self.manager.ac.reduces_radiators(self.area_id)
         ov = self.override
         ov_temp = ov_until = None
         if ov:
@@ -482,8 +484,8 @@ class RoomController:
             season_off=not self.manager.season_active(),
             exercise=self.manager.exercise_active(now) and bool(self.thermostat_ids),
             exercise_temp=35.0,
-            pv_reduce=float(self.settings["pv_trv_reduce"])
-            if self.manager.pv.ac_active(self.area_id) or self.manager.ac.reduces_radiators(self.area_id) else 0.0,
+            pv_reduce=float(self.settings["pv_trv_reduce"]) if ac_why else 0.0,
+            pv_reduce_reason=ac_why or "pv",
             sun_reduce=(
                 float(self.settings["sun_reduce"])
                 if self.cfg.get("sunny") and self.manager.sunny_now(now) else 0.0

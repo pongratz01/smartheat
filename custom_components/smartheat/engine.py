@@ -31,11 +31,12 @@ REASON_SUMMER = "summer"
 REASON_AWAY = "away"
 REASON_PREHEAT = "preheat"
 REASON_PV = "pv"
+REASON_AC = "ac"            # the AC heats (cheaper than oil) -> radiators lower
 REASON_NIGHT = "night"
 REASON_SCHEDULE = "schedule"
 REASONS = [
     REASON_DISABLED, REASON_ROOM_OFF, REASON_EXERCISE, REASON_SEASON, REASON_WINDOW, REASON_OVERRIDE,
-    REASON_VACATION, REASON_SUMMER, REASON_AWAY, REASON_PREHEAT, REASON_PV, REASON_NIGHT, REASON_SCHEDULE,
+    REASON_VACATION, REASON_SUMMER, REASON_AWAY, REASON_PREHEAT, REASON_PV, REASON_AC, REASON_NIGHT, REASON_SCHEDULE,
 ]
 
 
@@ -62,7 +63,8 @@ class RoomInputs:
     season_off: bool = False
     exercise: bool = False
     exercise_temp: float = 30.0
-    pv_reduce: float = 0.0          # AC heats with solar power -> radiators lower
+    pv_reduce: float = 0.0          # AC heats (solar power or cheaper) -> radiators lower
+    pv_reduce_reason: str = "pv"    # "pv" = solar power, "ac" = AC cheaper than oil
     sun_reduce: float = 0.0         # sunny room on a sunny day -> slightly lower during the day
     extra: dict = field(default_factory=dict)
 
@@ -140,5 +142,6 @@ def decide(inp: RoomInputs, now: datetime) -> Decision:
         boost -= inp.sun_reduce
     temp = sched.temp + boost
     if inp.pv_reduce > 0:
-        return Decision(True, "heat", max(inp.frost_temp, temp - inp.pv_reduce), REASON_PV, sched.next_change, boost)
+        why = REASON_AC if inp.pv_reduce_reason == REASON_AC else REASON_PV
+        return Decision(True, "heat", max(inp.frost_temp, temp - inp.pv_reduce), why, sched.next_change, boost)
     return Decision(True, "heat", temp, reason, sched.next_change, boost)

@@ -335,7 +335,7 @@ class PvController:
             free = st is not None and st.state not in ("unavailable", "unknown") and (
                 st.state == "off" or cid in self.state.on or (self.manager.ac.rt.get(unit["id"]) or {}).get("running"))
             allowed = bool(free and self.manager.ac.pv_allowed(unit) and not self.manager.vacation_until())
-            rooms.append(Consumer(cid, unit["power"], allowed, float(s["pv_min_on"]), float(s["pv_min_off"])))
+            rooms.append(Consumer(cid, self.manager.ac.power_of(unit), allowed, float(s["pv_min_on"]), float(s["pv_min_off"])))
         return rod + rooms if s.get("pv_priority", "rod_first") == "rod_first" else rooms + rod
 
     async def async_tick(self, now: datetime) -> None:

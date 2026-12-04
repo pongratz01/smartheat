@@ -1,5 +1,13 @@
 # SmartHeat – Änderungen
 
+## 0.17.0
+
+- Klimaanlagen mit echten Stromwerten: SmartHeat findet Leistungssensor und Stromzähler am Gerät selbst (Midea: „Echtzeit-Leistung“ und „Gesamtenergieverbrauch“). Beide lassen sich auch von Hand wählen.
+- Gemessene Leistung beim Heizen: Nach 20 Minuten Heizbetrieb ersetzt der gemessene Durchschnitt den eingetragenen Schätzwert, für Sonnenstrom-Überschuss und Kosten.
+- Täglicher Stromverbrauch je Klimaanlage, getrennt nach Heizen, mit Sonne, Kühlen, „von Hand“ und Bereitschaft, mit Kosten. Die Tabelle zeigt die letzten 7 Tage.
+- Bei jeder Anlage steht die aktuelle Leistung und der Verbrauch von heute.
+- Schutz vor falsch skalierten Zählern (bei Midea bekannt): Passt der Zähler nicht zu den Leistungswerten, rechnet SmartHeat mit der Leistung.
+
 ## 0.16.9
 
 - Wohnzimmer zeigte „Klimaanlage heizt – günstiger als Öl“, obwohl die Klimaanlage aus war (Pause, weil der Raum warm genug war). Jetzt steht dort „Klimaanlage macht Pause – Raum warm genug“, auch im Verlauf. Ob „heizt“ angezeigt wird, hängt nur noch vom echten Zustand des Geräts ab.

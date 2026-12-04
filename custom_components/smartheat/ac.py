@@ -108,3 +108,34 @@ def decide_unit(i: UnitInputs) -> UnitDecision:
     if i.pv_on and i.cool_pv:
         return UnitDecision("cool", i.cool_target, "cool_pv")
     return off
+
+
+# ---------------------------------------------------------------- measured power / energy
+def learn_power(old: float | None, n: int, watts: float) -> tuple[float, int]:
+    """Running average of the power while the AC really works (> 80 W)."""
+    if old is None or n <= 0:
+        return round(watts, 1), 1
+    k = 1 / min(n + 1, 60)                  # plain mean at first, then a slow moving average
+    return round(old + (watts - old) * k, 1), n + 1
+
+
+def counter_delta(last: float | None, value: float | None) -> float | None:
+    """kWh since the last reading of an always-growing counter; None when it jumped
+    backwards (reset, device swap) or implausibly far (> 3 kWh in one minute)."""
+    if last is None or value is None:
+        return None
+    d = value - last
+    return d if 0 <= d <= 3 else None
+
+
+def pick_kwh(counter_kwh: float, power_kwh: float, power_minutes: int) -> tuple[float, str]:
+    """Which measurement to trust for one day. Some Midea devices report the energy
+    counter in a wrong scale (×10/×100): with enough power readings the two must roughly agree."""
+    if power_minutes >= 30 and power_kwh >= 0.1:
+        if counter_kwh <= 0 or not (0.4 <= counter_kwh / power_kwh <= 2.5):
+            return round(power_kwh, 3), "power"
+    if counter_kwh > 0:
+        return round(counter_kwh, 3), "counter"
+    if power_minutes and power_kwh > 0:
+        return round(power_kwh, 3), "power"
+    return 0.0, "none"

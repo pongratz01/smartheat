@@ -416,3 +416,19 @@ def test_ventilation_uses_outdoor_air():
     m = mould_risk(16, 70, 25)
     a = ventilation_advice(16, 70, 25, 75, 60, m)
     assert not a.recommended and a.level == "harmful"
+
+
+def test_ac_measured_power_helpers():
+    from custom_components.smartheat.ac import counter_delta, learn_power, pick_kwh
+    assert learn_power(None, 0, 900) == (900, 1)
+    pw, n = 900, 1
+    for _ in range(100):
+        pw, n = learn_power(pw, n, 700)
+    assert 699 < pw < 705 and n == 101
+    assert counter_delta(None, 5) is None and counter_delta(10, 9) is None and counter_delta(10, 20) is None
+    assert abs(counter_delta(10, 10.05) - 0.05) < 1e-9
+    assert pick_kwh(0.52, 0.5, 60) == (0.52, "counter")      # agree: the counter is exact
+    assert pick_kwh(5.0, 0.5, 60) == (0.5, "power")          # counter ×10: not believed
+    assert pick_kwh(0.3, 0, 0) == (0.3, "counter")           # no power sensor
+    assert pick_kwh(0, 0.2, 20) == (0.2, "power")
+    assert pick_kwh(0, 0, 5) == (0.0, "none")

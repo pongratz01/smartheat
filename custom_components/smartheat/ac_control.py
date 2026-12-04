@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .ac import HEAT_MODES, UnitInputs, decide_unit, heat_cost_ac, heat_cost_oil
+from .ac import (HEAT_MODES, UnitInputs, counter_delta, decide_unit, heat_cost_ac, heat_cost_oil,
+                 learn_power, pick_kwh)
 from .house_energy import _float
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ def normalize_units(raw: list | None, known_rooms: set[str] | None = None) -> li
             "offset": (None if u.get("offset") in (None, "", "auto") else max(0.0, min(6.0, float(u["offset"])))),
             "beep": bool(u.get("beep", True)),           # switch the AC's beep off after switching on
             "beep_entity": str(u.get("beep_entity") or ""),
+            # measured power / energy of the device: "" = find on the device, "none" = do not use
+            "power_entity": str(u.get("power_entity") or ""),
+            "energy_entity": str(u.get("energy_entity") or ""),
         })
     return out
 
@@ -178,6 +182,7 @@ class AcController:
         units = self.units()
         for unit in units:
             await self._handle(unit, now)
+            self._meter(unit, now)
         for uid in list(self.decisions):
             if uid not in {u["id"] for u in units}:
                 self.decisions.pop(uid, None)
@@ -210,6 +215,119 @@ class AcController:
         lo = float(st.attributes.get("min_temp") or 16)
         hi = float(st.attributes.get("max_temp") or 30)
         return max(lo, min(hi, value))
+
+    # ------------------------------------------------------------ measured power / energy
+    @property
+    def meter(self) -> dict:
+        return self.manager.store.runtime.setdefault("ac_meter", {})
+
+    def meter_entities(self, unit: dict) -> tuple[str | None, str | None]:
+        """Power (W) and energy counter (kWh) sensors of the AC – Midea: "Echtzeit-Leistung"
+        and "Gesamtenergieverbrauch" – found on the same device unless set by hand."""
+        cache = self.rt.setdefault("_meter_ents", {})
+        if unit["entity"] not in cache or not any(cache[unit["entity"]]):
+            # not found yet: look again (after a restart the device's sensors may come later)
+            cache[unit["entity"]] = self._find_meters(unit["entity"])
+        found_p, found_e = cache[unit["entity"]]
+        p = None if unit.get("power_entity") == "none" else (unit.get("power_entity") or found_p or None)
+        e = None if unit.get("energy_entity") == "none" else (unit.get("energy_entity") or found_e or None)
+        return p, e
+
+    def _find_meters(self, entity_id: str) -> list:
+        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+        reg = er.async_get(self.hass)
+        ent = reg.async_get(entity_id)
+        if not ent or not ent.device_id:
+            return ["", ""]
+        best_p, best_e = (0, ""), (0, "")
+        for e in er.async_entries_for_device(reg, ent.device_id):
+            if e.domain != "sensor" or e.disabled_by:
+                continue
+            st = self.hass.states.get(e.entity_id)
+            attrs = st.attributes if st else {}
+            dc = (e.device_class or e.original_device_class or attrs.get("device_class") or "")
+            unit = (attrs.get("unit_of_measurement") or e.unit_of_measurement or "")
+            text = f"{e.entity_id} {e.original_name or ''} {e.name or ''} {e.translation_key or ''}".lower()
+            if dc == "power" or unit in ("W", "kW"):
+                score = 1 + 2 * any(k in text for k in ("realtime", "real_time", "echtzeit", "current_power", "leistung"))
+                best_p = max(best_p, (score, e.entity_id))
+            elif dc == "energy" or unit in ("kWh", "Wh"):
+                score = 1 + 2 * any(k in text for k in ("total", "gesamt")) \
+                    - 1 * any(k in text for k in ("current", "aktuell", "this_time", "today"))
+                best_e = max(best_e, (score, e.entity_id))
+        return [best_p[1], best_e[1]]
+
+    def _reading(self, eid: str | None, kilo: bool) -> float | None:
+        """Sensor value in W (kilo=False) or kWh (kilo=True), whatever unit the device uses."""
+        st = self.hass.states.get(eid) if eid else None
+        if st is None:
+            return None
+        try:
+            v = float(st.state)
+        except (TypeError, ValueError):
+            return None
+        u = st.attributes.get("unit_of_measurement")
+        if kilo and u == "Wh":
+            v /= 1000
+        elif not kilo and u == "kW":
+            v *= 1000
+        return v
+
+    def power_of(self, unit: dict) -> float:
+        """Power for solar surplus and estimates: learned from the device once known, else as set."""
+        m = self.meter.get(unit["id"]) or {}
+        if m.get("pw") and m.get("n", 0) >= 20:
+            return float(m["pw"])
+        return float(unit["power"])
+
+    def _meter(self, unit: dict, now: datetime) -> None:
+        uid = unit["id"]
+        p_eid, e_eid = self.meter_entities(unit)
+        m = self.meter.setdefault(uid, {})
+        running = (self.rt.get(uid) or {}).get("running") or ""
+        st = self.hass.states.get(unit["entity"])
+        if running:
+            k = "cool" if running.startswith("cool") else ("heat_pv" if running.endswith(":pv") else "heat")
+        else:
+            k = "other" if st is not None and st.state not in ("off", "unavailable", "unknown") else "standby"
+        day = self.manager.store.runtime.setdefault("ac_days", {}).setdefault(now.date().isoformat(), {})
+        u = day.setdefault("units", {}).setdefault(uid, {})
+        watts = self._reading(p_eid, kilo=False)
+        m["w"] = watts
+        if watts is not None:
+            u[f"p_{k}"] = round(u.get(f"p_{k}", 0.0) + watts / 60000, 4)
+            u[f"pm_{k}"] = u.get(f"pm_{k}", 0) + 1
+            if k.startswith("heat") and watts > 80:
+                m["pw"], m["n"] = learn_power(m.get("pw"), m.get("n", 0), watts)
+        kwh = self._reading(e_eid, kilo=True)
+        d = counter_delta(m.get("e"), kwh)
+        if d:
+            u[f"c_{k}"] = round(u.get(f"c_{k}", 0.0) + d, 4)
+        if kwh is not None:
+            m["e"] = kwh
+
+    def measured(self, day: dict, uid: str | None = None) -> dict | None:
+        """Measured electricity of one day (all units or one): kWh per use and cost."""
+        units = day.get("units") or {}
+        if uid is not None:
+            units = {uid: units[uid]} if uid in units else {}
+        if not units:
+            return None
+        out = {"heat": 0.0, "heat_pv": 0.0, "cool": 0.0, "other": 0.0, "standby": 0.0}
+        sources = set()
+        for x in units.values():
+            for k in out:
+                kwh, src = pick_kwh(x.get(f"c_{k}", 0.0), x.get(f"p_{k}", 0.0), x.get(f"pm_{k}", 0))
+                out[k] += kwh
+                if src != "none":
+                    sources.add(src)
+        if not sources:
+            return None
+        total = round(sum(out.values()), 2)
+        price = self.power_price()
+        return {**{k: round(v, 2) for k, v in out.items()}, "total": total,
+                "cost": round(total * price, 2) if price else None,
+                "source": "counter" if sources == {"counter"} else ("power" if sources == {"power"} else "mixed")}
 
     def _beep_entity(self, unit: dict) -> str | None:
         """The AC's 'Signalton' switch (Midea: prompt tone) – found on the same device."""
@@ -363,7 +481,7 @@ class AcController:
         day = days.setdefault(key, {})
         k = "cool" if mode == "cool" else ("heat_pv" if reason == "pv" else "heat")
         day[k] = day.get(k, 0) + 1
-        day[f"{k}_kwh"] = round(day.get(f"{k}_kwh", 0.0) + unit["power"] / 60000, 3)
+        day[f"{k}_kwh"] = round(day.get(f"{k}_kwh", 0.0) + self.power_of(unit) / 60000, 3)
         for old in sorted(days)[:-60]:
             days.pop(old, None)
 
@@ -378,6 +496,15 @@ class AcController:
             await self.hass.services.async_call("climate", service, data, blocking=True)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("SmartHeat Klima: climate.%s fehlgeschlagen: %s", service, err)
+
+    def _meter_status(self, unit: dict, now: datetime) -> dict:
+        p_eid, e_eid = self.meter_entities(unit)
+        m = self.meter.get(unit["id"]) or {}
+        days = self.manager.store.runtime.get("ac_days", {})
+        return {"power_entity_used": p_eid, "energy_entity_used": e_eid,
+                "power_now": m.get("w"), "power_learned": m.get("pw") if m.get("n", 0) >= 20 else None,
+                "power_samples": m.get("n", 0), "power_used": self.power_of(unit),
+                "today_measured": self.measured(days.get(now.date().isoformat(), {}), unit["id"])}
 
     def status(self) -> dict:
         units = []
@@ -394,9 +521,13 @@ class AcController:
                           "waiting": d.get("waiting"), "finishing": d.get("finishing"),
                           "ac_current": st.attributes.get("current_temperature") if st else None,
                           "setpoint": (self.rt.get(u["id"]) or {}).get("temp"),
-                          "beep_entity": self._beep_entity(u)})
+                          "beep_entity": self._beep_entity(u),
+                          **self._meter_status(u, now)})
         days = self.manager.store.runtime.get("ac_days", {})
         today = days.get(now.date().isoformat(), {})
-        return {"units": units, "costs": self.costs(), "today": today,
-                "days": [{"date": k, **v} for k, v in sorted(days.items())[-30:]],
+        return {"units": units, "costs": self.costs(),
+                "today": {k: v for k, v in today.items() if k != "units"},
+                "today_measured": self.measured(today),
+                "days": [{"date": k, **{a: b for a, b in v.items() if a != "units"}, "measured": self.measured(v)}
+                         for k, v in sorted(days.items())[-30:]],
                 "cooling_season": self.manager.out_of_season()}

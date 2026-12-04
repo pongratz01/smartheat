@@ -558,6 +558,8 @@ class SmartHeatPanel extends HTMLElement {
       if (x.finishing) parts.push("läuft noch bis zur Mindestlaufzeit");
       if (x.setpoint != null && ["pv", "cheaper", "support", "cool", "cool_pv"].includes(x.reason)) parts.push(`an der Anlage ${deg(x.setpoint)} eingestellt${x.ac_current != null ? ` (ihr eigener Fühler misst ${deg(x.ac_current)})` : ""}`);
       if (x.window) parts.push("Fenster offen");
+      if (x.power_now != null && x.power_now > 0) parts.push(`zieht gerade ${Math.round(x.power_now)} W`);
+      if (x.today_measured && x.today_measured.total > 0) parts.push(`heute ${num(x.today_measured.total)} kWh Strom${x.today_measured.cost != null ? ` (${euro(x.today_measured.cost)})` : ""}`);
       if (x.error) parts.push(esc(x.error));
       return `<p class="sub" style="margin:8px 0 0">${parts.join(" · ")}</p>`; };
     const unitCard = (u, i) => `<div class="therm" style="padding:14px 0;border-bottom:1px solid var(--line)">
@@ -573,7 +575,14 @@ class SmartHeatPanel extends HTMLElement {
           <option value="cheaper" ${u.heat_mode === "cheaper" ? "selected" : ""}>heizen, wenn günstiger als Öl – sonst mithelfen</option></select>
         <span class="lbl">Kühlen<small>Außerhalb der Heizsaison, wenn es zu warm wird</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="cool" ${u.cool !== false ? "checked" : ""}><span></span></label>
         <span class="lbl">Sonnenstrom nutzen<small>Bei Überschuss heizen bzw. vorkühlen</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="pv" ${u.pv !== false ? "checked" : ""}><span></span></label>
-        <span class="lbl">Leistung<small>Für Sonnenstrom und Kosten</small></span><span><input type="number" min="200" max="5000" step="50" data-act="acu" data-i="${i}" data-k="power" value="${u.power || 900}"> W</span>
+        ${(() => { const x = (acs.units || []).find((y) => y.id === u.id) || {};
+          const sens = (units) => Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.") && units.includes(this.hass.states[e].attributes.unit_of_measurement)).sort();
+          const sel = (k, units, found) => `<select data-act="acu" data-i="${i}" data-k="${k}"><option value="" ${!u[k] ? "selected" : ""}>automatisch${found && !u[k] ? ` (${esc(this.name(found))})` : ""}</option><option value="none" ${u[k] === "none" ? "selected" : ""}>keiner – nur Schätzwert</option>${sens(units).map((e) => `<option value="${esc(e)}" ${u[k] === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>`;
+          const learned = x.power_learned != null ? `Gemessen: Ø ${Math.round(x.power_learned)} W beim Heizen – wird statt des Werts hier verwendet`
+            : x.power_entity_used ? `Wird gerade gemessen (${x.power_samples || 0} von 20 Minuten Heizbetrieb) – bis dahin gilt dieser Wert` : "Schätzwert – kein Leistungssensor am Gerät gefunden";
+          return `<span class="lbl">Leistung beim Heizen<small>${learned}</small></span><span><input type="number" min="200" max="5000" step="50" data-act="acu" data-i="${i}" data-k="power" value="${u.power || 900}"> W</span>
+            <span class="lbl">Leistungssensor<small>Aktuelle Leistung in W (Midea: „Echtzeit-Leistung“)</small></span>${sel("power_entity", ["W", "kW"], x.power_entity_used)}
+            <span class="lbl">Stromzähler<small>Verbrauch in kWh (Midea: „Gesamtenergieverbrauch“)</small></span>${sel("energy_entity", ["kWh", "Wh"], x.energy_entity_used)}`; })()}
         <span class="lbl">Zuschlag zum Sollwert<small>Der Fühler der Klimaanlage hängt oben unter der Decke und misst mehr als im Raum. Leer = SmartHeat misst den Unterschied beim Einschalten selbst. Nur beim Heizen.</small></span><span><input type="number" min="0" max="6" step="1" data-act="acu" data-i="${i}" data-k="offset" value="${u.offset ?? ""}" placeholder="auto"> °C</span>
         <span class="lbl">Signalton nach dem Einschalten ausschalten<small>${(() => { const x = (acs.units || []).find((y) => y.id === u.id); return x && x.beep_entity ? `Schalter gefunden: ${esc(this.name(x.beep_entity))}` : "Kein Signalton-Schalter am Gerät gefunden"; })()}</small></span><label class="switch"><input type="checkbox" data-act="acu" data-i="${i}" data-k="beep" ${u.beep !== false ? "checked" : ""}><span></span></label>
       </div>${status(u)}
@@ -586,6 +595,11 @@ class SmartHeatPanel extends HTMLElement {
     </div>
     ${units.length ? `<div class="card"><span class="h2">Heizen mit der Klimaanlage</span>
       ${c.oil != null && c.ac != null ? `<p class="sub">Gerade (${h.outdoor_temp != null ? deg(h.outdoor_temp) + " draußen" : "ohne Außentemperatur"}): Wärme aus Öl ≈ <b>${num(c.oil * 100)} ct/kWh</b>, aus der Klimaanlage ≈ <b>${num(c.ac * 100)} ct/kWh</b> → ${c.cheaper ? "<b>Klimaanlage günstiger</b>" : "Öl günstiger oder gleich"}.</p>` : ""}
+      ${(() => { const ds = (acs.days || []).filter((d) => d.measured).slice(-7).reverse(); if (!ds.length) return "";
+        const v = (x) => (x ? num(x) : "–");
+        return `<p class="sub">Gemessener Stromverbrauch der Klimaanlagen (aus den Geräten):</p><table class="data"><tr><th>Tag</th><th class="r">Heizen</th><th class="r">mit Sonne</th><th class="r">Kühlen</th><th class="r">von Hand</th><th class="r">Bereitschaft</th><th class="r">Summe</th><th class="r">Kosten</th></tr>${ds.map((d) => { const m = d.measured;
+          return `<tr><td>${new Date(d.date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}</td><td class="r">${v(m.heat)}</td><td class="r">${v(m.heat_pv)}</td><td class="r">${v(m.cool)}</td><td class="r">${v(m.other)}</td><td class="r">${v(m.standby)}</td><td class="r"><b>${num(m.total)} kWh</b></td><td class="r">${m.cost != null ? euro(m.cost) : "–"}</td></tr>`; }).join("")}</table>
+          <p class="hint">„von Hand“: Anlage lief, aber nicht von SmartHeat gestartet. Sonnenstrom-Anteil ist im Strompreis nicht abgezogen.</p>`; })()}
       <div class="rows">
         ${n("ac_support_gap", "Mithelfen, wenn die Räume so weit unter dem Ziel sind", "Im Schnitt", "°C", 'step="0.5" min="0.5" max="5"')}
         ${n("ac_support_minutes", "… und das so lange", "", "Minuten", 'min="0" max="180" step="5"')}

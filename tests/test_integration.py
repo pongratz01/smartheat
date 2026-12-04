@@ -1293,9 +1293,45 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     room_temp(20.5)                                                               # needs heat -> cheaper
     await tick(2)
     assert ac["state"] == "heat" and room.decision.reason == "ac"
+    # the Midea device reports its real power and an energy counter: SmartHeat finds and uses them
+    reg.async_get_or_create("sensor", "midea", "ac1_power", suggested_object_id="klima_eg_echtzeit_leistung",
+                            device_id=dev.id, original_name="Echtzeit-Leistung")
+    reg.async_get_or_create("sensor", "midea", "ac1_now", suggested_object_id="klima_eg_aktueller_energieverbrauch",
+                            device_id=dev.id, original_name="Aktueller Energieverbrauch")
+    reg.async_get_or_create("sensor", "midea", "ac1_total", suggested_object_id="klima_eg_gesamtenergieverbrauch",
+                            device_id=dev.id, original_name="Gesamtenergieverbrauch")
+    hass.states.async_set("sensor.klima_eg_aktueller_energieverbrauch", "0.4",
+                          {"unit_of_measurement": "kWh", "device_class": "energy"})
+    energy = [6004.51]
+
+    def meters(w):
+        hass.states.async_set("sensor.klima_eg_echtzeit_leistung", str(w), {"unit_of_measurement": "W", "device_class": "power"})
+        hass.states.async_set("sensor.klima_eg_gesamtenergieverbrauch", f"{energy[0]:.2f}",
+                              {"unit_of_measurement": "kWh", "device_class": "energy", "state_class": "total_increasing"})
+    for _ in range(25):
+        meters(720)
+        energy[0] += 0.012
+        await tick()
+    u = next(x for x in mgr.ac.status()["units"] if x["id"] == "u1")
+    assert u["power_entity_used"] == "sensor.klima_eg_echtzeit_leistung"
+    assert u["energy_entity_used"] == "sensor.klima_eg_gesamtenergieverbrauch"   # total, not "current"
+    assert u["power_now"] == 720 and u["power_learned"] == 720 and u["power_used"] == 720
+    tm = u["today_measured"]
+    assert tm["source"] == "counter" and 0.25 <= tm["heat"] <= 0.31 and tm["cost"] is not None
+    # solar surplus now reckons with the measured 720 W instead of the 900 W set
+    assert next(c for c in mgr.house_status()["pv"]["consumers"] if c["id"] == "acu:u1")["power"] == 720
+    # a counter in the wrong scale (×100) is not believed – the power readings win
+    for _ in range(35):
+        meters(720)
+        energy[0] += 1.2
+        await tick()
+    tm = mgr.ac.status()["today_measured"]
+    assert tm["source"] == "power" and 0.6 <= tm["heat"] <= 0.8
+    meters(0)
+
     # warm enough: the AC pauses – the radiators stay low meanwhile (no jump to 21 and back)
     room_temp(21.4)
-    await tick(31)
+    await tick(2)                                     # minimum run time long reached (metering above)
     assert ac["state"] == "off" and room.decision.reason == "ac", room.decision
     # but nobody may claim the switched-off AC heats
     u = room.status()["ac_unit"]

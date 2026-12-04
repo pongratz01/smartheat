@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.16.8
+
+- Sensor-Check: Sensoren, die es in Home Assistant nicht mehr gibt (z. B. Luftfeuchte des alten Tado nach dem Wechsel auf Sonoff), haben jetzt einen Knopf „Aus diesem Raum entfernen“.
+- Bei „Selbst auswählen“ erscheinen gelöschte Sensoren als „existiert nicht mehr“ und lassen sich abhaken.
+
 ## 0.16.7
 
 - Aqara E1 / Sonoff: „Raumfühler verwenden“ und der Temperaturwert werden jetzt getrennt gesendet. Vorher kamen beide in einer Nachricht, und das Thermostat verwarf den Wert. Es regelte dann auf einen alten Wert und heizte nicht.

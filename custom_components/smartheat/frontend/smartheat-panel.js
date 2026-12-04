@@ -979,6 +979,7 @@ class SmartHeatPanel extends HTMLElement {
       const eff = auto ? (live ? live[sk] : (this.area(this.st.room)[bucket] || []).map((e) => e.entity_id)) : (d[key] || []);
       const all = this.candidates.flatMap((x) => (x[bucket] || []).map((e) => ({ ...e, here: x.area_id === this.st.room, area: x.name })))
         .filter((e) => e.here || (d[key] || []).includes(e.entity_id));
+      for (const eid of d[key] || []) if (!all.some((e) => e.entity_id === eid)) all.push({ entity_id: eid, name: `${eid} – existiert nicht mehr`, here: true });
       return `<div class="card"><span class="h2">${title}</span><p class="hint">${hint}</p>
         <div style="display:flex;gap:18px;flex-wrap:wrap"><label class="tg"><input type="radio" name="${key}" data-act="sauto" data-k="${key}" value="auto" ${auto ? "checked" : ""}> Automatisch aus dem Raum</label>
         <label class="tg"><input type="radio" name="${key}" data-act="sauto" data-k="${key}" value="manual" ${auto ? "" : "checked"}> Selbst auswählen</label></div>
@@ -1049,11 +1050,11 @@ class SmartHeatPanel extends HTMLElement {
     const bad = list.filter((x) => x.issue).length;
     const rows = list.map((x) => `<tr>
       <td>${x.issue ? `<span class="warnc">${icon("alert", 16)}</span>` : `<span class="ok">${icon("check", 16)}</span>`}</td>
-      <td>${esc(x.name)}<div class="sub">${esc(x.role_label)}${x.issue ? ` – ${esc(x.issue.text)}${x.excluded ? " · wird ignoriert" : ""}` : ""}</div></td>
+      <td>${esc(x.name)}<div class="sub">${esc(x.role_label)}${x.issue ? ` – ${esc(x.issue.text)}${x.excluded ? " · wird ignoriert" : ""}` : ""}</div>${withTitle && this.isAdmin && x.state == null && x.role !== "thermostat" ? `<button class="btn ghost" style="margin-top:6px" data-act="sdrop" data-eid="${esc(x.entity_id)}" data-role="${esc(x.role)}">Aus diesem Raum entfernen</button>` : ""}</td>
       <td class="r sub">${x.state != null && x.role !== "thermostat" ? esc(x.role === "window" ? (x.state === "on" ? "offen" : x.state === "off" ? "zu" : x.state) : `${x.state}${x.unit ? " " + x.unit : ""}`) : ""}</td>
       <td class="r sub" title="Letztes Lebenszeichen des Geräts">${ago(x.last_seen)}</td></tr>`).join("");
     return `<div class="card">${withTitle ? `<span class="h2">Sensor-Check</span> <span class="badge ${bad ? "warnb" : "ok"}">${bad ? `${bad} Problem${bad > 1 ? "e" : ""}` : "alles in Ordnung"}</span>
-      <p class="hint">SmartHeat prüft laufend, ob alle Sensoren erreichbar sind, sich regelmäßig melden und plausible Werte liefern. Fällt ein Temperatur- oder Feuchtesensor aus, nutzt SmartHeat solange die Werte des Thermostats.</p>` : ""}
+      <p class="hint">SmartHeat prüft laufend, ob alle Sensoren erreichbar sind, sich regelmäßig melden und plausible Werte liefern. Fällt ein Temperatursensor aus, nutzt SmartHeat bis zu 90 Minuten den letzten Wert, dann offen verbundene Räume und erst zuletzt das Thermostat. Gelöschte Sensoren kannst du hier direkt entfernen.</p>` : ""}
       ${list.length ? `<table class="data"><tr><th></th><th>Gerät</th><th class="r">Wert</th><th class="r">Lebenszeichen</th></tr>${rows}</table>` : `<p class="sub">Keine Sensoren.</p>`}</div>`;
   }
 
@@ -1849,6 +1850,10 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           if (box && r) box.innerHTML = `<div class="hint">MQTT-Topic: ${esc(r.topic)}</div><pre style="background:var(--card2);padding:10px;border-radius:10px;font-size:12px;overflow:auto">${esc(JSON.stringify(r.payload, null, 2))}</pre>`; break; }
         case "sauto": this.change((x) => { const k = el.dataset.k; const sk = { window_sensors: "window_entities", temperature_sensors: "temperature_entities", humidity_sensors: "humidity_entities", co2_sensors: "co2_entities" }[k];
           x[k] = el.value === "auto" ? null : [...(((this.rs(this.st.room) || {})[sk]) || [])]; }); break;
+        case "sdrop": this.change((x) => { const k = { window: "window_sensors", temperature: "temperature_sensors", humidity: "humidity_sensors" }[el.dataset.role];
+          const sk = { window_sensors: "window_entities", temperature_sensors: "temperature_entities", humidity_sensors: "humidity_entities" }[k];
+          const cur = x[k] != null ? x[k] : [...(((this.rs(this.st.room) || {})[sk]) || [])];
+          x[k] = cur.filter((e) => e !== el.dataset.eid); }); break;
         case "spick": this.change((x) => { const k = el.dataset.k; const set = new Set(x[k]); el.checked ? set.add(el.value) : set.delete(el.value); x[k] = [...set]; }); break;
         case "rbool": this.change((x) => { x[el.dataset.k] = el.checked; }); break;
         case "reportpreview": { const r = await this.ws("smartheat/report_preview"); const box = this.shadowRoot.getElementById("report-preview"); box.textContent = r.text; box.style.display = "block"; break; }

@@ -497,6 +497,10 @@ class RoomController:
         self.window_from = None if self.window_open else self.manager.linked_window_open(self.area_id)
         # radiators lower while an AC heats: with solar power ("pv") or because it is cheaper ("ac")
         ac_why = "pv" if self.manager.pv.ac_active(self.area_id) else self.manager.ac.reduces_radiators(self.area_id)
+        # "ac_pause": the AC only pauses (warm enough) – radiators stay low, but nothing heats right now
+        self.ac_pause = ac_why == "ac_pause"
+        if self.ac_pause:
+            ac_why = "ac"
         ov = self.override
         ov_temp = ov_until = None
         if ov:
@@ -1010,8 +1014,12 @@ class RoomController:
         for unit in self.manager.ac.units():
             if self.area_id in unit["rooms"]:
                 d = self.manager.ac.decisions.get(unit["id"]) or {}
+                st = self.hass.states.get(unit["entity"])
+                # what the device really does – the panel must never claim "heats" for a switched-off AC
+                running = bool(st and st.state not in ("off", STATE_UNAVAILABLE, STATE_UNKNOWN))
                 return {"id": unit["id"], "name": unit["name"], "reason": d.get("reason"), "mode": d.get("mode"),
-                        "target": d.get("target")}
+                        "target": d.get("target"), "running": running, "device_mode": st.state if st else None,
+                        "pause": bool(getattr(self, "ac_pause", False))}
         return None
 
     # ---- what SmartHeat did in this room and why (shown in the panel)
@@ -1019,17 +1027,19 @@ class RoomController:
         d = self.decision
         if not d:
             return
-        key = (d.reason, d.temp, d.hvac, bool(self._brake), self.window_from)
+        key = (d.reason, d.temp, d.hvac, bool(self._brake), self.window_from, getattr(self, "ac_pause", False))
         if key == getattr(self, "_last_log_key", None):
             return
         self._last_log_key = key
         log = self.manager.store.runtime.setdefault("room_log", {}).setdefault(self.area_id, [])
         if log and log[-1].get("reason") == d.reason and log[-1].get("temp") == d.temp and \
-                log[-1].get("brake") == bool(self._brake) and log[-1].get("from") == self.window_from:
+                log[-1].get("brake") == bool(self._brake) and log[-1].get("from") == self.window_from and \
+                bool(log[-1].get("ac_pause")) == bool(getattr(self, "ac_pause", False)):
             return
         log.append({"t": now.isoformat(), "reason": d.reason, "temp": d.temp, "hvac": d.hvac,
                     "brake": bool(self._brake), "from": self.window_from,
-                    "cur": round(self.current_temperature, 1) if self.current_temperature is not None else None})
+                    "cur": round(self.current_temperature, 1) if self.current_temperature is not None else None,
+                    **({"ac_pause": True} if getattr(self, "ac_pause", False) and d.reason == "ac" else {})})
         del log[:-40]
         self.manager.store.async_delay_save_runtime()
 

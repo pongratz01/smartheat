@@ -427,6 +427,7 @@ class SmartHeatPanel extends HTMLElement {
       case "away": return { ico: "person", cls: "cool", say: `Niemand zu Hause – ${deg(s.target)}`, sub: "Heizt wieder, sobald jemand heimkommt" };
       case "ac":
       case "pv": { const u = s.ac_unit || {}; const cheap = s.reason === "ac" || u.reason === "cheaper";
+        if (u.pause || u.running === false) return { ico: "pause", cls: "", say: `${u.name || "Klimaanlage"} macht Pause – Raum warm genug`, sub: `Heizkörper bleibt solange auf ${deg(s.target)}. Wird es kühler, startet die Klimaanlage wieder – reicht das nicht, heizt der Heizkörper.` };
         return { ico: cheap ? "flame" : "sun", cls: "heat", say: cheap ? `${u.name || "Klimaanlage"} heizt – günstiger als Öl` : `Sonnenstrom heizt mit der ${u.name || "Klimaanlage"}`, sub: `Heizkörper solange auf ${deg(s.target)}` }; }
       case "season_off": if (s.ac_unit && s.ac_unit.mode === "cool") return { ico: "snow", cls: "cool", say: `${s.ac_unit.name} kühlt auf ${deg(s.ac_unit.target)}`, sub: s.ac_unit.reason === "cool_pv" ? "Mit Sonnenstrom – auch wenn niemand da ist" : "Heizpause – außerhalb der Heizsaison" };
         return { ico: "pause", cls: "", say: "Heizpause – außerhalb der Heizsaison", sub: "Fenster werden ignoriert, Lüftungs- und Schimmelhinweise bleiben aktiv" };
@@ -1170,6 +1171,7 @@ class SmartHeatPanel extends HTMLElement {
         const when = d.toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" });
         let txt = what[e.reason] || e.reason;
         if (e.reason === "window" && e.from) txt = `Fenster/Tür im Raum ${this.area(e.from).name} offen – Pause`;
+        if (e.reason === "ac" && e.ac_pause) txt = "Klimaanlage macht Pause – Heizkörper bleibt unten";
         const detail = e.hvac === "off" ? "aus" : `${e.temp != null ? deg(e.temp) : ""}${e.brake ? " · Ventil früh zu" : ""}`;
         return `<div><span class="sub">${when}</span><span>${esc(txt)}</span><span class="sub">${detail}${e.cur != null ? ` · Raum ${deg(e.cur)}` : ""}</span></div>`;
       }).join("")}</div></div>`;

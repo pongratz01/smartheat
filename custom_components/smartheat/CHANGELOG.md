@@ -1,5 +1,9 @@
 # SmartHeat – Änderungen
 
+## 0.16.9
+
+- Wohnzimmer zeigte „Klimaanlage heizt – günstiger als Öl“, obwohl die Klimaanlage aus war (Pause, weil der Raum warm genug war). Jetzt steht dort „Klimaanlage macht Pause – Raum warm genug“, auch im Verlauf. Ob „heizt“ angezeigt wird, hängt nur noch vom echten Zustand des Geräts ab.
+
 ## 0.16.8
 
 - Sensor-Check: Sensoren, die es in Home Assistant nicht mehr gibt (z. B. Luftfeuchte des alten Tado nach dem Wechsel auf Sonoff), haben jetzt einen Knopf „Aus diesem Raum entfernen“.

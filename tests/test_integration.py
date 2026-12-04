@@ -1297,6 +1297,10 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     room_temp(21.4)
     await tick(31)
     assert ac["state"] == "off" and room.decision.reason == "ac", room.decision
+    # but nobody may claim the switched-off AC heats
+    u = room.status()["ac_unit"]
+    assert u["running"] is False and u["pause"] is True
+    assert room.manager.store.runtime["room_log"][area.id][-1].get("ac_pause") is True
     room_temp(20.6)                                   # cooling down a bit, AC still in its pause
     await tick(3)
     assert ac["state"] == "off" and room.decision.reason == "ac"
@@ -1305,6 +1309,7 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     assert room.decision.reason != "ac" and room.decision.temp == 21
     await tick(20)                                    # pause over: the AC heats again
     assert ac["state"] == "heat" and room.decision.reason == "ac"
+    assert room.status()["ac_unit"]["running"] is True and room.status()["ac_unit"]["pause"] is False
     # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
     ac["temperature"] = 18
     ac_state()

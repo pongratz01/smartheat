@@ -146,7 +146,7 @@ class AcController:
                 d = self.decisions.get(unit["id"]) or {}
                 running = (self.rt.get(unit["id"]) or {}).get("running") or ""
                 if not running and self._cheaper_pause(unit):
-                    return "ac"             # short pause of the AC – the radiators stay low meanwhile
+                    return "ac_pause"       # short pause of the AC – the radiators stay low meanwhile
                 if d.get("waiting") or d.get("error") or not running.startswith("heat"):
                     continue                # only while the AC really heats – otherwise the radiators do it
                 reason = d.get("reason")

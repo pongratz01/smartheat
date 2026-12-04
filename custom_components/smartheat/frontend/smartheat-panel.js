@@ -922,7 +922,7 @@ class SmartHeatPanel extends HTMLElement {
       <div class="advice ${mouldTxt[0]}">${icon(m.level === "low" ? "leaf" : "alert", 22)}<div><b>Schimmelrisiko: ${mouldTxt[1]}</b><div>${esc(mouldTxt[2])}</div></div></div>
       <div class="kv">
         ${s.co2 != null ? `<div><div class="k">Luftqualität (CO₂)</div><div class="v ${s.co2 >= this.config.settings.co2_max ? "warnc" : ""}">${Math.round(s.co2)} ppm</div></div>` : ""}
-        <div><div class="k">Raumtemperatur</div><div class="v">${deg(s.current_temperature)}</div></div>
+        <div><div class="k">Raumtemperatur</div><div class="v">${deg(s.current_temperature)}</div>${({held: "letzter Wert – Sensor gerade nicht erreichbar", linked: "aus offen verbundenen Räumen – Sensor fällt aus", thermostat: "vom Thermostat – kein Raumsensor verfügbar"})[s.temperature_source] ? `<div class="sub">${({held: "letzter Wert – Sensor gerade nicht erreichbar", linked: "aus offen verbundenen Räumen – Sensor fällt aus", thermostat: "vom Thermostat – kein Raumsensor verfügbar"})[s.temperature_source]}</div>` : ""}</div>
         <div><div class="k">Wasser in der Luft drinnen</div><div class="v">${num(s.absolute_humidity)} g/m³</div></div>
         ${h.outdoor_temp != null ? `<div><div class="k">Draußen</div><div class="v">${deg(h.outdoor_temp)}${h.outdoor_humidity != null ? ` · ${Math.round(h.outdoor_humidity)} %` : ""}</div></div>` : ""}
         <div><div class="k">Taupunkt</div><div class="v">${deg(m.dew_point)}</div></div>

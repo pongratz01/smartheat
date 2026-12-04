@@ -279,9 +279,12 @@ async def test_presence_vacation_notify_external(hass, setup, freezer, monkeypat
     await tick()
     room = hass.data[DOMAIN]["manager"].rooms[area.id]
     mgr = hass.data[DOMAIN]["manager"]
-    # room sensor value is sent to the Aqara and its sensor switched to external
-    assert {"external_temperature_input": 19.0, "sensor": "external"} in published
+    # the Aqara is switched to its external sensor first – the value follows separately
+    # (a value sent together with the switch is dropped by the device)
+    assert {"sensor": "external"} in published
+    assert not any("sensor" in p and "external_temperature_input" in p for p in published)
     await tick()
+    assert {"external_temperature_input": 19.0} in published
     assert mgr.presence == "away" and room.decision.reason == "away" and room.decision.temp == 16
     assert any(n["title"] == "Niemand zu Hause" for n in notes)
 
@@ -1285,6 +1288,18 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     room_temp(20.5)                                                               # needs heat -> cheaper
     await tick(2)
     assert ac["state"] == "heat" and room.decision.reason == "ac"
+    # warm enough: the AC pauses – the radiators stay low meanwhile (no jump to 21 and back)
+    room_temp(21.4)
+    await tick(31)
+    assert ac["state"] == "off" and room.decision.reason == "ac", room.decision
+    room_temp(20.6)                                   # cooling down a bit, AC still in its pause
+    await tick(3)
+    assert ac["state"] == "off" and room.decision.reason == "ac"
+    room_temp(20.3)                                   # clearly too cold: radiators take over
+    await tick()
+    assert room.decision.reason != "ac" and room.decision.temp == 21
+    await tick(20)                                    # pause over: the AC heats again
+    assert ac["state"] == "heat" and room.decision.reason == "ac"
     # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
     ac["temperature"] = 18
     ac_state()
@@ -1431,13 +1446,117 @@ async def test_aqara_internal_sensor_gap_and_external_feed(hass, setup, freezer,
     cfg["thermostats"] = [{**cfg["thermostats"][0], "external_sensor": True}]
     room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, cfg), push_schedule=False)
     await tick()
+    assert {"sensor": "external"} in published
+    await tick()
     sent = [p for p in published if "external_temperature_input" in p]
-    assert sent and sent[-1]["external_temperature_input"] == 16.9 and sent[-1].get("sensor") == "external"
-    # the device fell back to its own sensor (battery change): SmartHeat switches it back right away
+    assert sent and sent[-1] == {"external_temperature_input": 16.9}
+    # the device stays on its own sensor (battery change): SmartHeat switches it again (not every minute)
     n = len(published)
-    await tick(2)
+    await tick(5)
     assert any(p.get("sensor") == "external" for p in published[n:])
+    assert not any("sensor" in p and "external_temperature_input" in p for p in published)
     hass.states.async_set("select.wc_sensor", "external")
+    # in external mode the thermostat shows the room value
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 21.0, "current_temperature": 16.9,
+                                                      "min_temp": 5, "max_temp": 30, "hvac_action": "heating"})
     n = len(published)
     await tick(3)
     assert not [p for p in published[n:] if "sensor" in p]       # no spam once it is right
+
+    # the thermostat says "external" but keeps showing its radiator value: the value got lost
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 21.0, "current_temperature": 23.4,
+                                                      "min_temp": 5, "max_temp": 30, "hvac_action": "idle"})
+    n = len(published)
+    await tick(4)
+    assert {"external_temperature_input": 16.9} in published[n:]   # value sent again first
+    await tick(20)
+    assert {"sensor": "external"} in published[n:]                 # then switched over again
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 21.0, "current_temperature": 16.9,
+                                                      "min_temp": 5, "max_temp": 30, "hvac_action": "heating"})
+    await tick(2)
+
+    # the room sensor is briefly gone (restart, cloud): last value kept, the Aqara stays on external
+    hass.states.async_set("sensor.wc_raum", "unavailable")
+    n = len(published)
+    await tick(30)
+    assert room.room_temperature_source() == (16.9, "held")
+    assert room.current_temperature == 16.9                        # not the 23.4 at the radiator
+    assert not any(p.get("sensor") == "internal" for p in published[n:])
+    # gone for longer: back to the device's own sensor (no regulating on a stale value)
+    await tick(65)
+    assert room.room_temperature_source() == (None, None)
+    assert {"sensor": "internal"} in published[n:]
+
+
+async def test_room_sensor_outage_uses_open_neighbour(hass, setup, freezer):
+    """Kitchen: its sensor is gone for good -> the openly connected hall, not the radiator value."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    hall = ar.async_get(hass).async_create("Vorraum")
+    reg = er.async_get(hass)
+    for room_id, oid in ((area.id, "kueche_raum"), (hall.id, "vorraum_raum")):
+        t = reg.async_get_or_create("sensor", "test", oid, suggested_object_id=oid)
+        reg.async_update_entity(t.entity_id, area_id=room_id)
+    hass.states.async_set("sensor.kueche_raum", "18.6", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    hass.states.async_set("sensor.vorraum_raum", "19.4", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat,
+        "night_setback": {"enabled": False}}), push_schedule=False)
+    await mgr.async_save_room(hall.id, _clean_room(hass, hall.id, {"thermostats": [], "schedule": flat}), push_schedule=False)
+    await mgr.async_save_settings({"room_links": [{"a": hall.id, "b": area.id, "kind": "open"}]})
+    # thermostat at the radiator: warm
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 21.0, "current_temperature": 23.0,
+                                                      "min_temp": 5, "max_temp": 30})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await tick()
+    assert room.room_temperature_source() == (18.6, "sensor")
+    hass.states.async_set("sensor.kueche_raum", "unavailable")
+    await tick(10)
+    assert room.room_temperature_source() == (18.6, "held") and room.status()["temperature_source"] == "held"
+    await tick(90)
+    assert room.room_temperature_source() == (19.4, "linked")
+    assert room.current_temperature == 19.4 and room.decision.temp == 21     # still heats
+    # diagnostics show what SmartHeat sees per sensor
+    from custom_components.smartheat.diagnostics import async_get_config_entry_diagnostics
+    diag = await async_get_config_entry_diagnostics(hass, hass.config_entries.async_entries(DOMAIN)[0])
+    kd = diag["rooms"][area.id]
+    assert kd["temperature_source"] == "linked"
+    assert any(s["entity_id"] == "sensor.kueche_raum" and s["state"] == "unavailable" for s in kd["sensors"])
+
+
+async def test_thermostat_coming_online_is_no_manual_change(hass, setup, freezer):
+    """Werkstatt after a restart: the Sonoff reappears with SmartHeat's own lower set point."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    flat = {d: [{"start": "00:00", "temp": 10.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat,
+        "night_setback": {"enabled": False}}), push_schedule=False)
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await tick()
+    hass.states.async_set("climate.bad_trv", "unavailable", {})
+    await tick()
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 9.0, "current_temperature": 10.2,
+                                                      "min_temp": 5, "max_temp": 30})
+    await tick()
+    assert room.override is None and room.decision.reason == "schedule"
+    # a real change afterwards is still recognised
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 14.0, "current_temperature": 10.2,
+                                                      "min_temp": 5, "max_temp": 30})
+    await tick()
+    assert room.override and room.override["temp"] == 14.0

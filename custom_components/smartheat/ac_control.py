@@ -145,6 +145,8 @@ class AcController:
             if area_id in unit["rooms"]:
                 d = self.decisions.get(unit["id"]) or {}
                 running = (self.rt.get(unit["id"]) or {}).get("running") or ""
+                if not running and self._cheaper_pause(unit):
+                    return "ac"             # short pause of the AC – the radiators stay low meanwhile
                 if d.get("waiting") or d.get("error") or not running.startswith("heat"):
                     continue                # only while the AC really heats – otherwise the radiators do it
                 reason = d.get("reason")
@@ -153,6 +155,24 @@ class AcController:
                 if reason == "cheaper":
                     return "ac"
         return None
+
+    def _cheaper_pause(self, unit: dict) -> bool:
+        """The AC stopped because the rooms were warm enough ("cheaper" mode) and will start
+        again by itself: the radiators keep low instead of jumping up for every pause (oil and
+        a cloud command each time). They take over as soon as the rooms are clearly too cold or
+        the AC is no longer the cheaper heat."""
+        uid = unit["id"]
+        if self.rt.get(f"{uid}_stopped_reason") != "cheaper" or self._hands_off(uid):
+            return False
+        st = self.hass.states.get(unit["entity"])
+        if st is None or st.state != "off":
+            return False
+        i = self.inputs(unit, dt_util.now())
+        if (not i.heating_season or i.window_open or not i.someone_home or not i.cheaper
+                or unit["heat_mode"] != "cheaper" or i.avg_cur is None or i.avg_target is None
+                or (i.outdoor is not None and i.outdoor < i.min_outdoor_heat)):
+            return False
+        return i.avg_cur >= i.avg_target - 0.5
 
     async def async_tick(self, now: datetime) -> None:
         units = self.units()
@@ -255,6 +275,7 @@ class AcController:
                 _LOGGER.info("SmartHeat: %s wurde von Hand verstellt (%s, %s °C) – SmartHeat hält sich 3 Stunden raus",
                              eid, st.state, dev_t)
                 rt.clear()
+                self.rt.pop(f"{uid}_stopped_reason", None)
                 rt["hands_off"] = (now + HANDS_OFF).isoformat()
                 self.decisions[uid] = {"reason": "manual", "mode": st.state}
                 self.manager.store.async_delay_save_runtime()
@@ -284,6 +305,7 @@ class AcController:
                 await self._silence(unit)
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": "off"})
                 self._cmd(uid, now)
+                self.rt[f"{uid}_stopped_reason"] = rt["running"].split(":")[1] if ":" in rt["running"] else None
                 rt.clear()
                 self.rt[f"{uid}_stopped"] = now.isoformat()
                 self.manager.store.async_delay_save_runtime()

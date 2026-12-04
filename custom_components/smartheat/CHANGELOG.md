@@ -1,5 +1,17 @@
 # SmartHeat – Änderungen
 
+## 0.16.7
+
+- Aqara E1 / Sonoff: „Raumfühler verwenden“ und der Temperaturwert werden jetzt getrennt gesendet. Vorher kamen beide in einer Nachricht, und das Thermostat verwarf den Wert. Es regelte dann auf einen alten Wert und heizte nicht.
+- Thermostat zeigt trotz „extern“ längere Zeit etwas anderes als den gesendeten Wert: SmartHeat sendet den Wert erneut und aktiviert nach 20 Minuten den Raumfühler neu.
+- Raumsensor kurz nicht erreichbar (Neustart, Netatmo-Cloud): Der letzte Wert wird bis zu 90 Minuten gehalten, statt sofort die Temperatur direkt am Heizkörper zu verwenden.
+- Raumsensor länger weg: Der Raum nimmt die Temperatur offen verbundener Räume (z. B. Küche ← Vorraum/Wohnzimmer). Erst danach kommt der Wert des Thermostats.
+- Im Raum steht jetzt, woher die Raumtemperatur gerade kommt.
+- Nach einem Neustart melden sich Zigbee-Thermostate etwas später zurück. Ihr gespeicherter Wert gilt nicht mehr als Handeingriff (Werkstatt „Hand 9 °C“).
+- Klimaanlage „günstiger als Öl“: Macht die Anlage nur ihre normale Pause, bleibt der Heizkörper unten. Er springt nicht mehr bei jeder Pause auf 21 °C und wieder zurück (weniger Öl, weniger Tado-Befehle). Er übernimmt, sobald der Raum 0,5 °C unter Soll fällt.
+- Thermostate mit Fühler am Heizkörper dienen nicht mehr als Vergleich für „Raumsensor unplausibel“.
+- Die Diagnose enthält jetzt alle Sensorwerte, Sensorprobleme und die Fühler-Auswahl der Thermostate.
+
 ## 0.16.6
 
 - Bereit für Home Assistant 2026.12: Die Klima-Entitäten nutzen die neuen Temperatur-Eigenschaften (native_…). Die Warnungen im Protokoll verschwinden.

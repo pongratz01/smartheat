@@ -32,6 +32,7 @@ from .overshoot import brake_setpoint, brake_wanted, learned_lead, observe, upda
 from .engine import Decision, RoomInputs, decide
 from .health import ROLE_LABEL, Issue, check as health_check, last_seen_iso
 from .helpers import area_entities, entity_device_id
+from .links import neighbours
 from .schedule import default_schedule, scheduled_state
 
 if TYPE_CHECKING:
@@ -39,6 +40,10 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 OWN_WRITE_GRACE = timedelta(seconds=30)
+TEMP_HOLD = timedelta(minutes=90)          # keep the last room value through short sensor outages
+EXT_VALUE_DELAY = 15                       # s between "use external sensor" and the first value
+EXT_KEEPALIVE = timedelta(minutes=10)      # Aqara E1 falls back to its own sensor after ~2 h silence
+EXT_IGNORED_AFTER = timedelta(minutes=20)  # device shows something else than we sent -> start over
 # Zigbee thermostats (Aqara E1) sometimes report an older setpoint minutes later.
 # A value SmartHeat itself sent within this time is never a manual change.
 ECHO_WINDOW = timedelta(minutes=20)
@@ -145,6 +150,7 @@ class RoomController:
         self._battery_sent: set[str] = set()
         self._temp_hist: deque = deque(maxlen=120)
         self.health: dict[str, Issue] = {}
+        self._ext_timers: dict = {}
         self._noheat: dict | None = None
         self.no_heat: dict | None = None
         self._drop_until: datetime | None = None
@@ -208,6 +214,9 @@ class RoomController:
         if self._window_timer:
             self._window_timer()
             self._window_timer = None
+        for cancel in self._ext_timers.values():
+            cancel()
+        self._ext_timers.clear()
         for ts in self.tstates.values():
             if ts.pending_handle:
                 ts.pending_handle()
@@ -251,9 +260,45 @@ class RoomController:
         bad = {e for e, i in getattr(self, "health", {}).items() if i.kind in ("unavailable", "stale", "implausible")}
         return [e for e in entity_ids if e not in bad]
 
+    def _sensor_now(self) -> float | None:
+        """Live value of the room's own (healthy) temperature sensors."""
+        return self._numeric(self._healthy(self.temp_entities))
+
+    def room_temperature_source(self) -> tuple[float | None, str | None]:
+        """(room temperature, source): "sensor" live, "held" last good value (sensor briefly
+        gone – cloud hiccup, restart), "linked" openly connected rooms, else (None, None).
+        The thermostat's own value next to the radiator is only the very last resort."""
+        now = dt_util.now()
+        memo = self.manager.store.runtime.setdefault("room_temp", {})
+        value = self._sensor_now()
+        if value is not None:
+            last = memo.get(self.area_id)
+            at = dt_util.parse_datetime(last["at"]) if last and last.get("at") else None
+            if not last or last.get("v") != value or at is None or now - at > timedelta(minutes=5):
+                memo[self.area_id] = {"v": value, "at": now.isoformat()}
+            return value, "sensor"
+        if not self.temp_entities:
+            return None, None
+        # hold only through real gaps (unavailable after a restart, cloud hiccup) – a sensor that
+        # health already judged stale/implausible is not trusted any longer
+        gone = all((st := self.hass.states.get(e)) is None or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+                   for e in self.temp_entities)
+        last = memo.get(self.area_id)
+        at = dt_util.parse_datetime(last["at"]) if last and last.get("at") else None
+        if gone and at is not None and now - at <= TEMP_HOLD:
+            return last["v"], "held"
+        vals = []
+        for link in neighbours(self.area_id, self.manager.links):
+            other = self.manager.rooms.get(link["other"]) if link["kind"] == "open" else None
+            if other is not None and (v := other._sensor_now()) is not None:
+                vals.append(v)
+        if vals:
+            return round(mean(vals), 1), "linked"
+        return None, None
+
     @property
     def room_sensor_temperature(self) -> float | None:
-        return self._numeric(self._healthy(self.temp_entities))
+        return self.room_temperature_source()[0]
 
     @property
     def current_temperature(self) -> float | None:
@@ -336,7 +381,11 @@ class RoomController:
         if self.decision.reason in ("window", "room_off"):
             return
         reason = None
-        if ts and ts.sent_recently(fired, float(new_t)):
+        if old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) or old_t is None:
+            # the device (re)appears – after a restart Zigbee2MQTT reports its stored values a bit
+            # later than SmartHeat starts (e.g. our own lower "valve closed early" set point)
+            reason = "came online"
+        elif ts and ts.sent_recently(fired, float(new_t)):
             # a late report of something SmartHeat sent earlier (e.g. away temperature)
             reason = "echo"
         elif self._no_manual_until and fired < self._no_manual_until:
@@ -573,7 +622,10 @@ class RoomController:
             self.health = {}
             return
         season = self.manager.season_active()
-        ref = self._numeric(self.thermostat_ids, "current_temperature") if not self.status_heating() else None
+        # reference for "room sensor implausible": not the Z2M radiator thermostats – their own sensor
+        # sits at the radiator (5–7 K too warm) and with an external sensor they only echo the room sensor
+        ref_ids = [t["entity_id"] for t in self.cfg.get("thermostats", []) if t.get("kind") not in BACKUP_KINDS]
+        ref = self._numeric(ref_ids, "current_temperature") if ref_ids and not self.status_heating() else None
         roles = [(e, "window") for e in self.window_entities] + [(e, "temperature") for e in self.temp_entities]
         roles += [(e, "humidity") for e in self.humidity_entities] + [(e, "thermostat") for e in self.thermostat_ids]
         found: dict[str, Issue] = {}
@@ -730,63 +782,116 @@ class RoomController:
 
     # ---- room sensor -> thermostat (external temperature input)
     async def _feed_external_temperature(self, now: datetime, force: bool = False) -> None:
+        """Send the room temperature to Aqara E1 / Sonoff TRVZB.
+
+        The order matters: a thermostat drops temperature values while it is (or has just been)
+        switched to its internal sensor. So the switch goes out on its own, the value follows a
+        few seconds later – and again whenever the device shows something else than we sent.
+        """
         room_temp = self.room_sensor_temperature
         ext = self.manager.store.runtime.setdefault("external", {})
         for t in self.cfg.get("thermostats", []):
             eid, kind, name = t["entity_id"], t.get("kind"), t.get("z2m_name")
-            last = ext.get(eid)
+            last = ext.get(eid) or {}
             if kind not in BACKUP_KINDS or not name:
                 continue
             topic = f"{self.settings['z2m_base_topic']}/{name}/set"
             select = {"sensor": "external"} if kind == "aqara_e1" else {"temperature_sensor_select": "remote_temperature"}
             internal = {"sensor": "internal"} if kind == "aqara_e1" else {"temperature_sensor_select": "local_temperature"}
             if not t.get("external_sensor") or room_temp is None:
-                if last and last.get("active"):
-                    # switch the thermostat back to its own sensor
+                if last.get("active"):
+                    # no room value at all any more: the device must not regulate on a stale one
                     try:
                         await self._publish(topic, internal)
                     except Exception as err:  # noqa: BLE001
                         _LOGGER.debug("external sensor reset failed: %s", err)
-                    ext[eid] = {"active": False}
+                    ext[eid] = {"active": False, "reset_at": now.isoformat()}
                 continue
-            age = (now - dt_util.parse_datetime(last["at"])) if last and last.get("at") else None
-            if (
-                not force and last and last.get("active") and last.get("value") is not None
-                and abs(last["value"] - room_temp) < 0.1 and age is not None and age < timedelta(minutes=10)
-                and not self._device_on_internal(eid, kind)
-            ):
-                continue
-            payload = {"external_temperature_input": round(room_temp, 1)}
-            sel_at = dt_util.parse_datetime(last["select_at"]) if last and last.get("select_at") else None
-            if (not (last and last.get("active")) or self._device_on_internal(eid, kind)
-                    or sel_at is None or now - sel_at > timedelta(minutes=60)):
-                # (again) tell the thermostat to use the room sensor – after a battery change or
-                # a restart it falls back to its own sensor next to the radiator
-                payload.update(select)
-                sel_at = now
+            value = round(room_temp, 1)
+            sel_at = dt_util.parse_datetime(last["select_at"]) if last.get("select_at") else None
+            on_internal = self._device_on_internal(eid, kind)
+            has_select = self._sensor_select_entity(eid) is not None
+            # what does the device regulate on? (in external mode it reports the value we sent)
+            st = self.hass.states.get(eid)
             try:
-                await self._publish(topic, payload)
-                ext[eid] = {"active": True, "value": round(room_temp, 1), "at": now.isoformat(),
-                            "select_at": sel_at.isoformat()}
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.debug("external temperature publish failed: %s", err)
+                dev = float(st.attributes.get("current_temperature")) if st else None
+            except (TypeError, ValueError):
+                dev = None
+            sent = last.get("value")
+            ignored_since = dt_util.parse_datetime(last["ignored_since"]) if last.get("ignored_since") else None
+            if last.get("active") and sent is not None and dev is not None and abs(dev - sent) > 1.0:
+                ignored_since = ignored_since or now
+            else:
+                ignored_since = None
+            ignored = ignored_since is not None and now - ignored_since >= EXT_IGNORED_AFTER
+            need_select = (
+                not last.get("active") or on_internal or ignored
+                or (not has_select and (sel_at is None or now - sel_at > timedelta(hours=6)))
+            )
+            if need_select and (sel_at is None or now - sel_at >= timedelta(minutes=5) or not last.get("active")):
+                try:
+                    await self._publish(topic, select)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("external sensor select failed: %s", err)
+                    continue
+                if ignored:
+                    _LOGGER.info("SmartHeat: %s zeigt %.1f °C statt der gesendeten %.1f °C – Raumfühler neu aktiviert",
+                                 eid, dev, sent)
+                ext[eid] = {**last, "active": True, "select_at": now.isoformat(), "value": None, "at": None,
+                            "ignored_since": None, "resets": (last.get("resets", 0) + 1) if ignored else last.get("resets", 0)}
+                # the value follows once the device has switched (writes before are dropped)
+                if (old := self._ext_timers.pop(eid, None)) is not None:
+                    old()
+                @callback
+                def _value_later(_now, _t=t) -> None:
+                    self._ext_timers.pop(_t["entity_id"], None)
+                    self.hass.async_create_task(self._send_external_value(_t))
 
-    def _device_on_internal(self, eid: str, kind: str | None) -> bool:
-        """The thermostat's own 'sensor' select (Zigbee2MQTT) says it uses its internal sensor."""
-        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+                self._ext_timers[eid] = async_call_later(self.hass, EXT_VALUE_DELAY, _value_later)
+                continue
+            at = dt_util.parse_datetime(last["at"]) if last.get("at") else None
+            due = (
+                force or sent is None or abs(sent - value) >= 0.1 or at is None or now - at >= EXT_KEEPALIVE
+                or (ignored_since is not None and at is not None and now - at >= timedelta(minutes=3))
+            )
+            ext[eid] = {**last, "ignored_since": ignored_since.isoformat() if ignored_since else None}
+            if due:
+                await self._send_external_value(t)
+
+    async def _send_external_value(self, t: dict) -> None:
+        room_temp = self.room_sensor_temperature
+        ext = self.manager.store.runtime.setdefault("external", {})
+        last = ext.get(t["entity_id"]) or {}
+        if room_temp is None or not last.get("active") or not t.get("external_sensor"):
+            return
+        topic = f"{self.settings['z2m_base_topic']}/{t['z2m_name']}/set"
+        now = dt_util.now()
+        try:
+            await self._publish(topic, {"external_temperature_input": round(room_temp, 1)})
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("external temperature publish failed: %s", err)
+            return
+        ext[t["entity_id"]] = {**last, "value": round(room_temp, 1), "at": now.isoformat()}
+
+    def _sensor_select_entity(self, eid: str) -> str | None:
+        """Zigbee2MQTT select entity of the thermostat that chooses internal/external sensor."""
         reg = er.async_get(self.hass)
         ent = reg.async_get(eid)
         if not ent or not ent.device_id:
-            return False
+            return None
         for e in er.async_entries_for_device(reg, ent.device_id):
             if e.domain != "select":
                 continue
             key = f"{e.unique_id or ''} {e.entity_id}".lower()
             if ("_sensor_" in key or key.endswith("_sensor") or "temperature_sensor_select" in key) and "calibrat" not in key:
-                st = self.hass.states.get(e.entity_id)
-                if st and st.state in ("internal", "local_temperature"):
-                    return True
-        return False
+                return e.entity_id
+        return None
+
+    def _device_on_internal(self, eid: str, kind: str | None) -> bool:
+        """The thermostat's own 'sensor' select (Zigbee2MQTT) says it uses its internal sensor."""
+        sel = self._sensor_select_entity(eid)
+        st = self.hass.states.get(sel) if sel else None
+        return bool(st and st.state in ("internal", "local_temperature"))
 
     def sensor_gap(self) -> dict | None:
         """Room sensor clearly colder than what the thermostat measures at the radiator while the
@@ -1421,6 +1526,7 @@ class RoomController:
             "enabled": self.cfg.get("enabled", True),
             "mode": self.cfg.get("mode", "auto"),
             "current_temperature": self.current_temperature,
+            "temperature_source": self.room_temperature_source()[1] or ("thermostat" if self.current_temperature is not None else None),
             "current_humidity": self.current_humidity,
             "target": d.temp if d and d.hvac != "off" else None,
             "hvac": d.hvac if d else None,

@@ -11,6 +11,10 @@ from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 
 from .entity import SmartHeatEntity, setup_dynamic_platform
 
+# Home Assistant 2026.11 renamed the temperature properties (native_ prefix); the old
+# names log a warning and stop working in 2027.11. Older versions only know the old names.
+NATIVE_API = hasattr(ClimateEntity, "native_current_temperature")
+
 
 async def async_setup_entry(hass, entry, async_add_entities):
     await setup_dynamic_platform(
@@ -20,7 +24,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class SmartHeatRoomClimate(SmartHeatEntity, ClimateEntity):
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.AUTO, HVACMode.HEAT, HVACMode.OFF]
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -40,17 +43,15 @@ class SmartHeatRoomClimate(SmartHeatEntity, ClimateEntity):
     def _status(self) -> dict:
         return self.room.status() if self.room else {}
 
-    @property
-    def current_temperature(self):
+    def _current_temp(self):
         return self._status.get("current_temperature")
+
+    def _target_temp(self):
+        return self._status.get("target")
 
     @property
     def current_humidity(self):
         return self._status.get("current_humidity")
-
-    @property
-    def target_temperature(self):
-        return self._status.get("target")
 
     @property
     def hvac_mode(self):
@@ -102,3 +103,13 @@ class SmartHeatRoomClimate(SmartHeatEntity, ClimateEntity):
             await room.async_set_override(float(temp), 0)
         else:
             await room.async_clear_override()
+
+
+if NATIVE_API:
+    SmartHeatRoomClimate._attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    SmartHeatRoomClimate.native_current_temperature = property(SmartHeatRoomClimate._current_temp)
+    SmartHeatRoomClimate.native_target_temperature = property(SmartHeatRoomClimate._target_temp)
+else:  # Home Assistant before 2026.11
+    SmartHeatRoomClimate._attr_temperature_unit = UnitOfTemperature.CELSIUS
+    SmartHeatRoomClimate.current_temperature = property(SmartHeatRoomClimate._current_temp)
+    SmartHeatRoomClimate.target_temperature = property(SmartHeatRoomClimate._target_temp)

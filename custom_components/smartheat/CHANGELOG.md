@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.16.6
+
+- Bereit für Home Assistant 2026.12: Die Klima-Entitäten nutzen die neuen Temperatur-Eigenschaften (native_…). Die Warnungen im Protokoll verschwinden.
+- Funktioniert weiterhin auch mit älteren Home-Assistant-Versionen.
+
 ## 0.16.5
 - **Behoben: Aqara E1 heizt nicht, weil es am Heizkörper misst** (z. B. WC: Thermostat 22,4 °C, Raum 16,9 °C). SmartHeat erkennt das jetzt, zeigt „Thermostat heizt nicht – misst … am Heizkörper“ und bietet mit einem Klick an, die Raumtemperatur an das Thermostat zu senden.
 - **Raumtemperatur senden ist robuster:** Fällt das Thermostat (z. B. nach Batteriewechsel oder Neustart) auf seinen eigenen Fühler zurück („Sensor: internal“), stellt SmartHeat es sofort wieder auf „external“ – und zur Sicherheit stündlich.

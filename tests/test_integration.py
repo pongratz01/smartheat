@@ -360,6 +360,12 @@ async def test_boost_drop_vacation_helper(hass, setup, freezer):
 
 async def test_season_exercise_free_day(hass, setup, freezer):
     area, calls, client, set_state, ws_factory = setup
+    # fixed time: a Wednesday 10:00 – no preheating for the next day, no Sunday
+    _t = dt_util.now()
+    _t = _t + timedelta(days=(2 - _t.weekday()) % 7 or 7)
+    freezer.move_to(dt_util.as_utc(_t.replace(hour=10, minute=0, second=0, microsecond=0)))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
     hass.states.async_set("input_boolean.heizsaison", "on")
     hass.states.async_set("binary_sensor.arbeitstag", "on")
     notes = []

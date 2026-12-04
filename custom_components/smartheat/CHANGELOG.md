@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.16.5
+- **Behoben: Aqara E1 heizt nicht, weil es am Heizkörper misst** (z. B. WC: Thermostat 22,4 °C, Raum 16,9 °C). SmartHeat erkennt das jetzt, zeigt „Thermostat heizt nicht – misst … am Heizkörper“ und bietet mit einem Klick an, die Raumtemperatur an das Thermostat zu senden.
+- **Raumtemperatur senden ist robuster:** Fällt das Thermostat (z. B. nach Batteriewechsel oder Neustart) auf seinen eigenen Fühler zurück („Sensor: internal“), stellt SmartHeat es sofort wieder auf „external“ – und zur Sicherheit stündlich.
+- **Behoben: Schalter bei den Thermostat-Optionen** („Raumtemperatur an das Thermostat senden“, „Temperatur-Korrektur automatisch“) ließen sich nicht mehr ausschalten.
+
 ## 0.16.4
 - **Lüften mit Blick nach draußen verfeinert:** SmartHeat rechnet jetzt aus, wie feucht der Raum nach dem Lüften wäre (mit Außentemperatur und Außenfeuchte). Bringt Lüften kaum etwas (z. B. mild und feucht), kommt keine Empfehlung mehr, sondern der Hinweis „Lüften bringt gerade wenig“.
 - **Warnung für kühle Räume im Sommer** (Keller, Werkstatt): Ist die Außenluft so warm und feucht, dass sie an den kühlen Wänden kondensieren würde, rät SmartHeat vom Lüften ab.

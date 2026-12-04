@@ -1179,6 +1179,11 @@ async def test_guest_mode_notification_buttons_cost_split(hass, setup, freezer):
 async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     """Midea/Kaysun: whole degrees, own sensor under the ceiling, beeps on every command."""
     area, calls, client, set_state, ws_factory = setup
+    # fixed time of day (10:00 local, next day): daily counters must not roll over mid-test
+    _t = dt_util.now() + timedelta(days=1)
+    freezer.move_to(dt_util.as_utc(_t.replace(hour=10, minute=0, second=0, microsecond=0)))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
     mgr = hass.data[DOMAIN]["manager"]
     from homeassistant.helpers import device_registry as dr
     from custom_components.smartheat.websocket import _clean_room
@@ -1307,6 +1312,11 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
 async def test_ventilation_not_annoying(hass, setup, freezer):
     """'Lüften' – 'genug gelüftet' – and right away 'Lüften' again: no more."""
     area, calls, client, set_state, ws_factory = setup
+    # fixed time of day (10:00 local, next day): daily counters must not roll over mid-test
+    _t = dt_util.now() + timedelta(days=1)
+    freezer.move_to(dt_util.as_utc(_t.replace(hour=10, minute=0, second=0, microsecond=0)))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
     mgr = hass.data[DOMAIN]["manager"]
     from custom_components.smartheat.websocket import _clean_room
     reg = er.async_get(hass)
@@ -1366,3 +1376,62 @@ async def test_ventilation_not_annoying(hass, setup, freezer):
     await tick()
     last = kinds("ventilation_done")[-1][1]
     assert last["result"] == "cold"
+
+
+async def test_aqara_internal_sensor_gap_and_external_feed(hass, setup, freezer, monkeypatch):
+    """WC: Aqara E1 measures 22.4 °C at the radiator, the room has 16.9 °C – it never heats."""
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    from homeassistant.helpers import device_registry as dr
+    from custom_components.smartheat.websocket import _clean_room
+    published = []
+
+    async def _pub(call):
+        published.append(json.loads(call.data["payload"]) if isinstance(call.data.get("payload"), str) else call.data)
+
+    async def _sub(self, topic, cb):
+        return lambda: None
+
+    monkeypatch.setattr(RoomController, "_mqtt_subscribe", _sub)
+    hass.services.async_register("mqtt", "publish", _pub)
+    reg = er.async_get(hass)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("mqtt", "wc_e1")})
+    reg.async_update_entity("climate.bad_trv", device_id=dev.id)
+    reg.async_get_or_create("select", "mqtt", "0xwc_sensor_zigbee2mqtt", suggested_object_id="wc_sensor", device_id=dev.id)
+    hass.states.async_set("select.wc_sensor", "internal", {"options": ["internal", "external"]})
+    t = reg.async_get_or_create("sensor", "test", "wc_t", suggested_object_id="wc_raum")
+    reg.async_update_entity(t.entity_id, area_id=area.id)
+    hass.states.async_set("sensor.wc_raum", "16.9", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "WC E1"}],
+        "schedule": flat, "night_setback": {"enabled": False}}), push_schedule=False)
+    # the thermostat reports 22.4 °C next to the radiator and does not heat
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 21.0, "current_temperature": 22.4,
+                                                      "min_temp": 5, "max_temp": 30, "hvac_action": "idle"})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await tick()
+    gap = room.status()["sensor_gap"]
+    assert gap and gap["trv"] == 22.4 and gap["room"] == 16.9 and gap["can_external"] and not gap["external"]
+    # switch on "Raumtemperatur an das Thermostat senden"
+    cfg = dict(room.cfg)
+    cfg["thermostats"] = [{**cfg["thermostats"][0], "external_sensor": True}]
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, cfg), push_schedule=False)
+    await tick()
+    sent = [p for p in published if "external_temperature_input" in p]
+    assert sent and sent[-1]["external_temperature_input"] == 16.9 and sent[-1].get("sensor") == "external"
+    # the device fell back to its own sensor (battery change): SmartHeat switches it back right away
+    n = len(published)
+    await tick(2)
+    assert any(p.get("sensor") == "external" for p in published[n:])
+    hass.states.async_set("select.wc_sensor", "external")
+    n = len(published)
+    await tick(3)
+    assert not [p for p in published[n:] if "sensor" in p]       # no spam once it is right

@@ -753,16 +753,64 @@ class RoomController:
             if (
                 not force and last and last.get("active") and last.get("value") is not None
                 and abs(last["value"] - room_temp) < 0.1 and age is not None and age < timedelta(minutes=10)
+                and not self._device_on_internal(eid, kind)
             ):
                 continue
             payload = {"external_temperature_input": round(room_temp, 1)}
-            if not (last and last.get("active")):
+            sel_at = dt_util.parse_datetime(last["select_at"]) if last and last.get("select_at") else None
+            if (not (last and last.get("active")) or self._device_on_internal(eid, kind)
+                    or sel_at is None or now - sel_at > timedelta(minutes=60)):
+                # (again) tell the thermostat to use the room sensor – after a battery change or
+                # a restart it falls back to its own sensor next to the radiator
                 payload.update(select)
+                sel_at = now
             try:
                 await self._publish(topic, payload)
-                ext[eid] = {"active": True, "value": round(room_temp, 1), "at": now.isoformat()}
+                ext[eid] = {"active": True, "value": round(room_temp, 1), "at": now.isoformat(),
+                            "select_at": sel_at.isoformat()}
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("external temperature publish failed: %s", err)
+
+    def _device_on_internal(self, eid: str, kind: str | None) -> bool:
+        """The thermostat's own 'sensor' select (Zigbee2MQTT) says it uses its internal sensor."""
+        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+        reg = er.async_get(self.hass)
+        ent = reg.async_get(eid)
+        if not ent or not ent.device_id:
+            return False
+        for e in er.async_entries_for_device(reg, ent.device_id):
+            if e.domain != "select":
+                continue
+            key = f"{e.unique_id or ''} {e.entity_id}".lower()
+            if ("_sensor_" in key or key.endswith("_sensor") or "temperature_sensor_select" in key) and "calibrat" not in key:
+                st = self.hass.states.get(e.entity_id)
+                if st and st.state in ("internal", "local_temperature"):
+                    return True
+        return False
+
+    def sensor_gap(self) -> dict | None:
+        """Room sensor clearly colder than what the thermostat measures at the radiator while the
+        room is below target and the thermostat does not heat: it thinks it is warm enough."""
+        room_t = self.room_sensor_temperature
+        d = self.decision
+        if room_t is None or not d or not d.control or d.hvac != "heat" or d.temp is None or self.status_heating():
+            return None
+        if room_t >= d.temp - 0.5 or self._brake:
+            return None
+        for t in self.cfg.get("thermostats", []):
+            st = self.hass.states.get(t["entity_id"])
+            trv = st.attributes.get("current_temperature") if st else None
+            try:
+                trv = float(trv)
+            except (TypeError, ValueError):
+                continue
+            if trv - room_t >= 2.0 and trv >= d.temp - 0.2:
+                ext = (self.manager.store.runtime.get("external", {}).get(t["entity_id"]) or {})
+                return {"entity_id": t["entity_id"], "trv": round(trv, 1), "room": round(room_t, 1),
+                        "external": bool(t.get("external_sensor")), "external_active": bool(ext.get("active")),
+                        "can_external": t.get("kind") in BACKUP_KINDS and bool(t.get("z2m_name")),
+                        "can_calibrate": self._calibration_entity(t["entity_id"]) is not None}
+        return None
 
     def _counters(self, now: datetime) -> dict:
         all_c = self.manager.store.runtime.setdefault("counters", {})
@@ -1418,6 +1466,7 @@ class RoomController:
             "window_raw_open_since": self._raw_open_since.isoformat() if self._raw_open_since else None,
             "window_by_drop": self.drop_active(),
             "window_from": self.window_from,
+            "sensor_gap": self.sensor_gap(),
             "log": self.decision_log()[-20:],
             "base_heat": self._base_heat_status(),
             "health": [i.as_dict() for i in self.health.values()],

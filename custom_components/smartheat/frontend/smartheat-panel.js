@@ -441,6 +441,7 @@ class SmartHeatPanel extends HTMLElement {
         if (s.overshoot && s.overshoot.braking && s.current_temperature != null && s.current_temperature < s.target) return { ico: "leaf", cls: "ok", say: `Fast warm – Ventil schon zu`, sub: `Der Heizkörper heizt noch nach und bringt den Raum auf ${deg(s.target)}` };
         if (s.ac_unit && s.ac_unit.reason === "support" && !reached) return { ico: "flame", cls: "heat", say: `Heizt auf ${deg(s.target)} – ${s.ac_unit.name} hilft mit`, sub: "Die Heizkörper allein schaffen es gerade nicht schnell genug" };
         if (s.heating && !reached) return { ico: "flame", cls: "heat", say: `Heizt auf ${deg(s.target)}`, sub: nextTxt };
+        if (s.sensor_gap && !reached) return { ico: "alert", cls: "warn", say: `Thermostat heizt nicht – misst ${deg(s.sensor_gap.trv)} am Heizkörper`, sub: `Im Raum sind es ${deg(s.sensor_gap.room)}. ${s.sensor_gap.external_active ? "Die Raumtemperatur wird schon gesendet – das Thermostat übernimmt sie gerade nicht." : "Lösung: die Raumtemperatur an das Thermostat senden."}` };
         return { ico: "leaf", cls: "ok", say: reached ? `Angenehm – ${deg(s.target)} gewünscht` : `Ziel ${deg(s.target)}`, sub: nextTxt };
     }
   }
@@ -727,6 +728,11 @@ class SmartHeatPanel extends HTMLElement {
     if (h.storage && h.storage.configured && h.storage.hot_water_low) notes.push(["warn", "drop", "Warmwasser wird knapp", `Oben im Speicher nur noch ${deg(h.storage.top)}.`, null]);
     if (h.storage && h.storage.configured && h.storage.legionella_due && this.config.settings.legionella_enabled && this.config.settings.storage_type === "dhw" && h.storage.last_hot) notes.push(["blue", "sun", "Legionellenschutz steht an", "Der Speicher soll diese Woche einmal auf 60 °C – SmartHeat nutzt dafür den nächsten Sonnenstrom.", null]);
     for (const id of h.rain_rooms || []) notes.push(["warn", "rain", `${this.area(id).name}: Fenster offen – es regnet`, "Bitte das Fenster schließen.", id]);
+    for (const [id, rs] of Object.entries(this.status.rooms || {})) {
+      const g = rs && rs.sensor_gap; if (!g) continue;
+      const how = g.can_external && !g.external ? "external" : g.can_calibrate && !g.external ? "calibrate" : null;
+      notes.push(["warn", "alert", `${this.area(id).name}: Thermostat heizt nicht`, `Es misst ${deg(g.trv)} direkt am Heizkörper, im Raum sind es aber nur ${deg(g.room)}. Deshalb glaubt es, es sei warm genug.${how === "external" ? " SmartHeat kann ihm die Raumtemperatur schicken." : how === "calibrate" ? " SmartHeat kann die Temperatur-Korrektur anpassen." : g.external_active ? " Die Raumtemperatur wird gesendet – kommt sie an? (Zigbee2MQTT prüfen)" : ""}`, id, how ? `usesensor:${how}:${g.entity_id}` : null]);
+    }
     for (const c of h.link_conflicts || []) notes.push(["warn", "split", `${this.area(c.a).name} und ${this.area(c.b).name} arbeiten gegeneinander`, `Die Räume sind offen verbunden, sollen aber ${deg(c.ta)} und ${deg(c.tb)} haben. Ein Thermostat heizt dann, das andere schließt – am besten ähnliche Temperaturen einstellen.`]);
     if (h.tado && h.tado.limited && !h.tado.auto_assist) notes.push(["warn", "alert", "Tado: Tageslimit fast erreicht", `SmartHeat hat heute ${h.tado.writes_today} von ${h.tado.budget} Befehlen an Tado geschickt und spart jetzt kleine Korrekturen ein.`]);
     if (h.season_advice === "start") notes.push(["warn", "flame", "Heizsaison einschalten?", "Die nächsten Tage werden kalt, die Heizsaison ist aber noch aus.", null, "seasonon"]);
@@ -737,6 +743,7 @@ class SmartHeatPanel extends HTMLElement {
     return `<div class="notes">${notes.map(([cls, ic, t, d, id, btn]) => `<div class="note n-${cls}" ${id ? `data-act="open" data-room="${esc(id)}" data-tab="${ic === "window" || t.includes("Schimmel") ? "climate" : t.includes("übernimmt") || t.includes("Batterie") || t.includes("erreichbar") || t.includes("übertragen") || t.includes("prüfen") ? "setup" : "plan"}"` : ""}>
       <span class="ico">${icon(ic)}</span><div style="flex:1"><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>
       ${btn === "suggest" ? `<button class="btn ghost" data-act="nav" data-view="settings" data-stab="times">Ansehen</button>` : ""}
+      ${btn && btn.startsWith("usesensor:") && this.isAdmin ? `<button class="btn" data-act="usesensor" data-room="${esc(id)}" data-how="${btn.split(":")[1]}" data-e="${esc(btn.split(":").slice(2).join(":"))}">${btn.split(":")[1] === "external" ? "Raumtemperatur senden" : "Korrektur anpassen"}</button>` : ""}
       ${btn === "seasonon" && this.isAdmin ? `<button class="btn" data-act="seasonon">Einschalten</button>` : ""}
       ${btn === "seasonoff" && this.isAdmin ? `<button class="btn ghost" data-act="seasonoff">Ausschalten</button>` : ""}
       ${btn === "vacend" && this.isAdmin ? `<button class="btn ghost" data-act="vacend">Urlaub beenden</button>` : ""}
@@ -1824,8 +1831,13 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "copy1": if (el.value) copyTo([el.value]); break;
         case "night": this.change((x) => { const k = el.dataset.k; x.night_setback[k] = k === "enabled" ? el.checked : k === "temp" ? Number(el.value) : el.value; }); break;
         case "tset": this.change((x) => { const k = el.dataset.k; const t = x.thermostats[i];
-          t[k] = k === "device_backup" ? el.checked : k === "offset" ? Number(el.value) : el.value;
+          t[k] = el.type === "checkbox" ? el.checked : k === "offset" ? Number(el.value) : el.value;
           if (k === "kind") t.device_backup = this.config.backup_kinds.includes(t.kind); }); break;
+        case "usesensor": { const area = el.dataset.room; const cfg = clone(this.config.rooms[area]);
+          for (const t of cfg.thermostats) if (t.entity_id === el.dataset.e) { if (el.dataset.how === "external") t.external_sensor = true; else t.auto_calibrate = true; }
+          const res = await this.ws("smartheat/room/save", { area_id: area, room: cfg, push: false });
+          this.config.rooms[area] = res.room; this.status.rooms[area] = res.status; if (this.st.room === area) { this.draft = clone(res.room); this.dirty = false; }
+          this.toast(el.dataset.how === "external" ? "Das Thermostat bekommt jetzt die Raumtemperatur." : "Die Temperatur-Korrektur wird jetzt automatisch angepasst."); this.render(); break; }
         case "tdel": this.change((x) => { x.thermostats.splice(i, 1); }); break;
         case "tadd": { const eid = this.shadowRoot.getElementById("addtherm").value; if (!eid) break;
           const c = this.candidates.flatMap((x) => x.climates).find((x) => x.entity_id === eid);

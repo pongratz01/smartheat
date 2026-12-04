@@ -708,6 +708,11 @@ async def test_storage_tank(hass, setup, freezer):
 
 async def test_buffer_with_exchanger_and_wood_stove(hass, setup, freezer):
     """Olymp HS220: buffer + hot water exchanger, wood stove with pump next to it."""
+    # fixed time of day (10:00 local, next day): daily counters must not roll over mid-test
+    _t = dt_util.now() + timedelta(days=1)
+    freezer.move_to(dt_util.as_utc(_t.replace(hour=10, minute=0, second=0, microsecond=0)))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
     mgr = hass.data[DOMAIN]["manager"]
     hass.states.async_set("sensor.speicher_oben", "50", {"unit_of_measurement": "°C"})
     hass.states.async_set("sensor.speicher_unten", "30", {"unit_of_measurement": "°C"})

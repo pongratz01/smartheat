@@ -208,6 +208,7 @@ button { font:inherit; color:inherit; }
 .room-top { display:flex; gap:14px; align-items:center; }
 .room h2, .h2 { font-weight:500; font-size:17px; margin:0 0 2px; }
 .say { font-size:15px; } .sub { color:var(--ink2); font-size:14px; }
+.tbl { border-collapse:collapse; } .tbl th { font-weight:500; color:var(--ink2); font-size:12px; padding:4px 6px; border-bottom:1px solid var(--line); } .tbl td { padding:5px 6px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
 .state-ico { display:inline-flex; align-items:center; gap:6px; }
 .heat { color:var(--heatc); } .cool { color:var(--blue); } .ok { color:var(--sage); } .warnc { color:var(--warn); } .badc { color:var(--bad); }
 .dial { flex:none; position:relative; }
@@ -1622,6 +1623,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       <div class="rows">
         <span class="lbl">Tank-Füllstand (Liter)<small>Mehrere Tanks werden addiert</small></span>
         <div class="checks" style="margin:0">${litreSensors.length ? litreSensors.map((e) => `<label class="tg"><input type="checkbox" data-act="oilpick" value="${esc(e)}" ${(s.oil_entities || []).includes(e) ? "checked" : ""}> ${esc(this.name(e))}</label>`).join("") : `<span class="sub">Kein Sensor mit Einheit „L“ gefunden.</span>`}</div>
+        ${sel("oil_time_entity", "Zeitpunkt der Messung", `Oilfox misst einmal am Tag zur selben Uhrzeit (lastMeasurement). Der Vergleich mit dem Brenner nimmt genau diesen Zeitraum – nicht Mitternacht.${h.energy?.measured_entity && !s.oil_time_entity ? ` Erkannt: ${esc(this.name(h.energy.measured_entity))}` : ""}`, isSensor("timestamp"), "automatisch")}
         ${n("oil_price", "Heizölpreis", "Für die Kostenberechnung", "€ pro Liter", 'step="0.01" min="0.3" max="3"')}
         ${n("oil_warn_litres", "Erinnern ab", "Nachricht „Heizöl wird knapp“", "Liter", 'step="50" min="0"')}
         ${n("oil_warn_days", "… oder wenn es nur noch so lange reicht", "", "Tage", 'min="1" max="120"')}
@@ -1712,14 +1714,18 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
 
   _oilCheck(e) {
     const c = e.check || {};
-    const d = (x) => new Date(x).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+    const d = (x) => new Date(x).toLocaleString("de-DE", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
     let txt;
     if (!e.check) txt = "Abgleich mit dem Oilfox startet mit der nächsten Messung (einmal am Tag).";
     else if (c.state === "learning") txt = `Abgleich mit dem Oilfox: Sammle noch Daten (${num(c.days)} von mindestens 5 Tagen, ${num(c.fox)} von 25 l) – bis dahin gilt die Düse mit ${num(e.burner_lph_set)} l/h.`;
-    else if (c.state === "gaps") txt = `Abgleich mit dem Oilfox: In den letzten ${num(c.days)} Tagen fehlen Kesseldaten (${Math.round((1 - c.coverage) * 100)} % der Zeit) – kein Urteil möglich.`;
-    else if (c.state === "ok") txt = `<span class="ok">✓ Passt zum Oilfox:</span> ${d(c.from)}–${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet daher mit ${num(e.burner_lph)} l je Brennerstunde.`;
-    else txt = `<span class="warnc"><b>Passt nicht zum Oilfox:</b></span> ${d(c.from)}–${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner nur ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet weiter mit ${num(e.burner_lph_set)} l/h – bitte Ölmenge je Brennerstunde (Kessel-Karte) oder den Oilfox prüfen.`;
-    return `<p class="sub" style="margin-top:12px">${txt}</p>`;
+    else if (c.state === "gaps") txt = `Abgleich mit dem Oilfox: Zwischen ${d(c.from)} und ${d(c.to)} fehlen Kesseldaten (${Math.round((1 - c.coverage) * 100)} % der Zeit) – kein Urteil möglich.`;
+    else if (c.state === "ok") txt = `<span class="ok">✓ Passt zum Oilfox:</span> ${d(c.from)} bis ${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet daher mit ${num(e.burner_lph)} l je Brennerstunde.`;
+    else txt = `<span class="warnc"><b>Passt nicht zum Oilfox:</b></span> ${d(c.from)} bis ${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner nur ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet weiter mit ${num(e.burner_lph_set)} l/h – bitte Ölmenge je Brennerstunde (Kessel-Karte) oder den Oilfox prüfen.`;
+    const rows = (e.readings || []).slice().reverse();
+    const table = rows.length ? `<table class="tbl" style="margin-top:10px;width:100%;font-size:13px"><thead><tr><th style="text-align:left">Zeitraum (Oilfox-Messzeit)</th><th>Oilfox</th><th>Brenner</th><th>Brennerzeit</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${d(r.from)} → ${d(r.to)}${r.gaps_min > 30 ? ` <span class="warnc" title="Kesseldaten fehlten">⚠ ${Math.round(r.gaps_min)} min ohne Daten</span>` : ""}</td><td style="text-align:right">${num(r.fox)} l</td><td style="text-align:right">${num(r.burner)} l</td><td style="text-align:right">${num(r.burner_h)} h</td></tr>`).join("")}</tbody></table>
+      <p class="sub" style="margin-top:6px">Beide Spalten zählen genau denselben Zeitraum: von einer Oilfox-Messung zur nächsten – nicht ab Mitternacht. Einzelne Tage schwanken (Messgenauigkeit des Oilfox ±1–2 %), entscheidend ist die Summe über mehrere Tage.${e.measured_entity ? "" : " <b>Kein Messzeitpunkt-Sensor gefunden</b> – es gilt der Zeitpunkt, an dem der Wert in Home Assistant ankam (Einstellungen → Energie)."}</p>` : "";
+    return `<p class="sub" style="margin-top:12px">${txt}</p>${table}`;
   }
 
   /* -------------------------------------------------------------- Übersicht */
@@ -1857,10 +1863,14 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       const ac = u ? (() => { const ax = r.ac_at ? r.ac_at[0] : cx, ay = r.ac_at ? r.ac_at[1] : y0 + 14; const run = !!u.reason && !["manual", "foreign"].includes(u.reason) && !edit;
         const picked = edit && sel.type === "ac" && sel.f === fi && sel.r === i;
         const col = picked ? "#1e88e5" : u.mode === "cool" && run ? "#2b9af9" : run ? "#ff7a1a" : "#9aa1a9";
-        if (edit) return `<g data-fpd="ac" data-ref="${fi},${i}" data-x="${ax}" data-y="${ay}" style="cursor:grab;touch-action:none"><rect x="${ax - 38}" y="${ay - 16}" width="76" height="32" fill="transparent"/><rect x="${ax - 30}" y="${ay - 8}" width="60" height="16" rx="5" fill="#fff" stroke="${col}" stroke-width="2"/><line x1="${ax - 22}" y1="${ay + 3}" x2="${ax + 22}" y2="${ay + 3}" stroke="${col}" stroke-width="2"/></g>`;
-        return `<rect x="${ax - 30}" y="${ay - 8}" width="60" height="16" rx="5" fill="#fff" stroke="${col}" stroke-width="2"/><line x1="${ax - 22}" y1="${ay + 3}" x2="${ax + 22}" y2="${ay + 3}" stroke="${col}" stroke-width="2"/>
-          ${run ? `<path d="M${ax - 14} ${ay + 12} l0 8 M${ax} ${ay + 12} l0 10 M${ax + 14} ${ay + 12} l0 8" stroke="${col}" stroke-width="2" class="fpwave"/>` : ""}
-          <text x="${ax + 36}" y="${ay + 4}" class="fpsub" style="font-size:${fs * 0.72}px">${u.power_now ? `${Math.round(u.power_now)} W` : run ? "läuft" : "aus"}</text>`; })() : "";
+        const L = r.ac_len || 60, rot = r.ac_rot || 0, side = rot % 180 !== 0;
+        // drawn lying, air outlet below; rotated in 90° steps around its centre
+        const body = `<g transform="translate(${ax} ${ay}) rotate(${rot})"><rect x="${-L / 2}" y="-8" width="${L}" height="16" rx="5" fill="#fff" stroke="${col}" stroke-width="2"/><line x1="${-L / 2 + 8}" y1="3" x2="${L / 2 - 8}" y2="3" stroke="${col}" stroke-width="2"/>${edit ? `<path d="M-5 12 l5 5 l5 -5" stroke="${col}" stroke-width="2" fill="none"/>` : ""}${run ? `<g><path d="M${-L / 4} 12 l0 8 M0 12 l0 10 M${L / 4} 12 l0 8" stroke="${col}" stroke-width="2" class="fpwave"/></g>` : ""}</g>`;
+        if (edit) { const hw = (side ? 16 : L) / 2 + 8, hh = (side ? L : 16) / 2 + 8;
+          return `<g data-fpd="ac" data-ref="${fi},${i}" data-x="${ax}" data-y="${ay}" style="cursor:grab;touch-action:none"><rect x="${ax - hw}" y="${ay - hh}" width="${hw * 2}" height="${hh * 2}" fill="transparent"/>${body}</g>`; }
+        const lbl = `${u.power_now ? `${Math.round(u.power_now)} W` : run ? "läuft" : "aus"}`;
+        return `${body}${side ? `<text x="${ax}" y="${ay - L / 2 - 6}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.72}px">${lbl}</text>`
+          : `<text x="${ax + L / 2 + 6}" y="${ay + 4}" class="fpsub" style="font-size:${fs * 0.72}px">${lbl}</text>`}`; })() : "";
       const roomSel = edit && sel.type === "room" && sel.f === fi && sel.r === i
         ? `<polygon points="${poly}" fill="none" stroke="#1e88e5" stroke-width="10" clip-path="url(#fpc-${(fl.id || "f").replace(/[^a-z0-9]/gi, "")}-${i})"/>` : "";
       return `<g ${act}>${inner}${roomSel}${rad}${ac}</g>`;
@@ -1907,7 +1917,9 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     if (sel.type === "rad") tools = `<b>Heizkörper im Raum ${esc(rname)}</b>
       <button class="pill" data-act="fptool" data-t="rot">⟳ Drehen</button><button class="pill" data-act="fptool" data-t="long">＋ Länger</button>
       <button class="pill" data-act="fptool" data-t="short">－ Kürzer</button><button class="pill" data-act="fptool" data-t="del">Löschen</button>`;
-    else if (sel.type === "ac") tools = `<b>Klimaanlage im Raum ${esc(rname)}</b> <span class="sub">an die richtige Wand ziehen</span>`;
+    else if (sel.type === "ac") tools = `<b>Klimaanlage im Raum ${esc(rname)}</b> <span class="sub">an die Wand ziehen · der Pfeil zeigt, wohin sie bläst</span>
+      <button class="pill" data-act="fptool" data-t="rot">⟳ Drehen</button><button class="pill" data-act="fptool" data-t="long">＋ Länger</button>
+      <button class="pill" data-act="fptool" data-t="short">－ Kürzer</button><button class="pill" data-act="fptool" data-t="reset">Zurücksetzen</button>`;
     else if (sel.type === "room") tools = `<b>${esc(rname)}</b> <button class="pill" data-act="fptool" data-t="add">＋ Heizkörper hinzufügen</button>`;
     return `<div class="card fpbar"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="h2" style="flex:1;min-width:200px">Grundriss bearbeiten</span>
         <button class="btn ghost" data-act="fpcancel">Abbrechen</button><button class="btn" data-act="fpsave">Speichern</button></div>
@@ -2531,6 +2543,11 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
             if (t === "long") rad[3] = Math.min(200, rad[3] + 8);
             if (t === "short") rad[3] = Math.max(16, rad[3] - 8);
             if (t === "del") { room.radiators.splice(sel.k, 1); this.fpSel = { type: "room", f: sel.f, r: sel.r }; } }
+          else if (sel.type === "ac") {
+            if (t === "rot") room.ac_rot = ((room.ac_rot || 0) + 90) % 360;
+            if (t === "long") room.ac_len = Math.min(160, (room.ac_len || 60) + 8);
+            if (t === "short") room.ac_len = Math.max(28, (room.ac_len || 60) - 8);
+            if (t === "reset") { delete room.ac_rot; delete room.ac_len; delete room.ac_at; } }
           this._fpRedraw(); break; }
         case "fpexport": { const blob = new Blob([JSON.stringify(this.config.settings.floorplan, null, 1)], { type: "application/json" });
           const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "smartheat-grundriss.json"; a.click(); break; }

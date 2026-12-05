@@ -468,3 +468,25 @@ def test_circuit_plan_from_room_schedules():
     plan = recommend(rooms)
     assert plan["groups"][0] == {"days": "Mo–Fr", "periods": [{"start": "03:00", "end": "22:45", "first": "Küche", "last": "WC"}]}
     assert plan["groups"][1]["days"] == "Sa–So" and plan["groups"][1]["periods"][0]["start"] == "05:00"
+
+
+def test_burner_counters_at_gauge_measurement_time():
+    from custom_components.smartheat.energy import counter_log_add, counters_at, reading_rows
+    log = []
+    m0 = 29_000_000
+    btot = off = 0
+    for m in range(m0, m0 + 600):                       # burner on 100-160 and 300-330, offline 400-420
+        burner, offline = (100 <= m - m0 < 160 or 300 <= m - m0 < 330), 400 <= m - m0 < 420
+        counter_log_add(log, m, btot, off, burner, offline)
+        btot += burner
+        off += offline
+    assert len(log) < 10
+    assert counters_at(log, m0 - 1) is None
+    assert counters_at(log, m0 + 50) == (0, 0)
+    assert counters_at(log, m0 + 130) == (30, 0)
+    assert counters_at(log, m0 + 200) == (60, 0)
+    assert counters_at(log, m0 + 450) == (90, 20)
+    snaps = [{"at": "2026-12-01T07:12:00+00:00", "level": 2000, "bmin": 0, "off": 0},
+             {"at": "2026-12-02T07:12:00+00:00", "level": 1990, "bmin": 240, "off": 0}]
+    assert reading_rows(snaps, 2.26) == [{"from": snaps[0]["at"], "to": snaps[1]["at"], "hours": 24.0, "fox": 10,
+                                          "burner_h": 4.0, "burner": 9.0, "gaps_min": 0}]

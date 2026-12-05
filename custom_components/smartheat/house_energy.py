@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .energy import KWH_PER_LITRE, hdd_minute, litres_per_hdd, oil_check, process_level, reach_days
+from .energy import (KWH_PER_LITRE, counters_at, hdd_minute, litres_per_hdd, oil_check, process_level, reach_days,
+                     reading_rows)
 from .pv import Consumer, SurplusState, step
 from .storage import ChargeDetector, legionella_due, mean_temp, stored_kwh
 
@@ -106,15 +107,68 @@ class EnergyTracker:
         self._check_warning(now)
 
     # ---- burner oil checked against the tank gauge (Oilfox: one reading a day)
+    def measured_at_entity(self) -> str | None:
+        """Timestamp sensor of the gauge's last measurement (Oilfox: lastMeasurement)."""
+        s = self.manager.store.settings
+        if str(s.get("oil_time_entity") or "").startswith("sensor."):
+            return s["oil_time_entity"]
+        ids = s.get("oil_entities") or []
+        if not ids:
+            return None
+        from homeassistant.helpers import entity_registry as er  # noqa: PLC0415
+        reg = er.async_get(self.hass)
+        ent = reg.async_get(ids[0])
+        if ent is None or not ent.device_id:
+            return None
+        best = None
+        for e in er.async_entries_for_device(reg, ent.device_id):
+            if e.domain != "sensor" or e.disabled_by:
+                continue
+            name = f"{e.entity_id} {e.original_name or ''} {e.unique_id}".lower()
+            if any(w in name for w in ("next", "nächst", "naechst", "nachste")):
+                continue
+            is_ts = (e.device_class or e.original_device_class) == "timestamp"
+            if any(w in name for w in ("lastmeasurement", "last_measurement", "currentmetering", "letzte")):
+                return e.entity_id
+            if is_ts and ("measure" in name or "metering" in name or "messung" in name):
+                best = best or e.entity_id
+        return best
+
+    def measured_at(self) -> datetime | None:
+        st = self.hass.states.get(self.measured_at_entity() or "")
+        if st is None or st.state in ("unavailable", "unknown", ""):
+            return None
+        t = dt_util.parse_datetime(st.state)
+        return dt_util.as_utc(t) if t and t.tzinfo else None
+
     def _snapshot(self, now: datetime, level: float, refill: bool) -> None:
         b = self.manager.boiler.data
         snaps = self.data.setdefault("oil_snaps", [])
+        if snaps and not all(x.get("timed") for x in snaps):
+            snaps.clear()                           # v0.25: older snapshots used the poll time
+            self.data.pop("oil_check", None)
         if refill:
             snaps.clear()
-        if snaps and abs(snaps[-1]["level"] - level) < 0.5:
-            return                                  # same reading
-        snaps.append({"at": now.isoformat(), "level": level,
-                      "bmin": b.get("burner_total", 0), "off": b.get("offline_total", 0)})
+        at = self.measured_at()
+        if at is not None:
+            # exactly the measurement moment: burner minutes counted up to then, not up to now
+            key = at.isoformat()
+            if at > now + timedelta(minutes=5) or self.data.get("fox_done") == key:
+                return                              # same reading
+            if self.data.get("fox_pending") != key:
+                self.data["fox_pending"] = key      # read the level one minute later (same update)
+                return
+            self.data["fox_done"] = key
+            cnt = counters_at(b.get("counter_log") or [], int(at.timestamp() // 60))
+            if cnt is None:
+                return                              # measured before we logged the burner: unusable
+            bmin, off = cnt
+        else:
+            if snaps and abs(snaps[-1]["level"] - level) < 0.5:
+                return
+            at, bmin, off = now, b.get("burner_total", 0), b.get("offline_total", 0)
+        snaps.append({"at": at.isoformat(), "level": level, "bmin": bmin, "off": off, "timed": True,
+                      "exact": self.measured_at_entity() is not None})
         del snaps[:-90]
         chk = oil_check(snaps, float(self.manager.store.settings["burner_lph"]))
         self.data["oil_check"] = chk
@@ -195,6 +249,9 @@ class EnergyTracker:
             "level_now": self.estimated_level(),
             "level_gauge": self.data.get("level") if s.get("oil_entities") else None,
             "check": self.data.get("oil_check"),
+            "readings": reading_rows(self.data.get("oil_snaps") or [], self.burner_lph()),
+            "measured_at": (self.data.get("oil_snaps") or [{}])[-1].get("at"),
+            "measured_entity": self.measured_at_entity() if s.get("oil_entities") else None,
             "today_fox": round(days.get(today.isoformat(), {}).get("oil_fox", 0.0), 1),
             "days": [{"date": k, **{kk: round(v, 2) for kk, v in days[k].items()}} for k in sorted(days)[-60:]],
             "oil_total": round(self.data.get("oil_total", 0.0), 1),

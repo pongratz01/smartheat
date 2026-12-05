@@ -1724,6 +1724,19 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     e = mgr.energy.status()
     assert e["source"] == "burner" and e["check"]["state"] == "learning" and e["burner_lph"] == 2.26
     assert e["level"] is not None and e["level"] <= 1991
+    # Oilfox measures at a fixed time of day, the value arrives later: the burner side is
+    # counted up to the measurement time (lastMeasurement), not up to the arrival
+    measured = dt_util.utcnow().replace(second=0, microsecond=0) - timedelta(minutes=30)
+    hass.states.async_set("sensor.oilfox_last", measured.isoformat(), {"device_class": "timestamp"})
+    await mgr.async_save_settings({"oil_time_entity": "sensor.oilfox_last"})
+    hass.states.async_set("sensor.oilfox", "1980", {"unit_of_measurement": "L"})
+    await tick(2)
+    snap = mgr.energy.data["oil_snaps"][-1]
+    assert dt_util.parse_datetime(snap["at"]) == measured and snap["level"] == 1980
+    assert 30 <= mgr.boiler.data["burner_total"] - snap["bmin"] <= 34        # burner ran since the measurement
+    e = mgr.energy.status()
+    assert e["readings"][-1]["fox"] == 11 and e["measured_entity"] == "sensor.oilfox_last"
+    assert e["level"] < 1980                                                 # minus burner oil since the measurement
     # bus service silent for 30 min
     hass.states.async_set(ents["brenner"], "unavailable")
     await tick(31)

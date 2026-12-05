@@ -15,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .circuit import recommend
+from .energy import counter_log_add
 from .engine import preheat_minutes
 from .schedule import day_values
 
@@ -121,6 +122,8 @@ class BoilerMonitor:
         if not self.found:
             return
         d = self.data
+        counter_log_add(d.setdefault("counter_log", []), int(now.timestamp() // 60), d.get("burner_total", 0),
+                        d.get("offline_total", 0), self.online() and bool(self.on("brenner")), not self.online())
         if not self.online():
             d["offline_total"] = d.get("offline_total", 0) + 1     # for the oil check against the tank gauge
             d.setdefault("offline_since", now.isoformat())

@@ -105,3 +105,49 @@ def oil_check(snaps: list[dict], lph: float) -> dict | None:
                 "state": "ok" if ok else "mismatch", "lph": round(lph * factor, 3) if ok else None}
     return {"state": "learning", "days": round((t1 - datetime.fromisoformat(snaps[0]["at"])).total_seconds() / 86400, 1),
             "fox": round(snaps[0]["level"] - last["level"], 1)}
+
+
+# ---------------------------------------------------------------- burner minutes at a past moment
+# The tank gauge (Oilfox) measures once a day at a fixed time of day, not at midnight,
+# and the value reaches HA later. To compare exactly the same period, the burner counters
+# are kept as a change log: [epoch minute, burner total, offline total, burner on, offline]
+# (the totals are the values at the start of that minute, the flags hold until the next entry).
+COUNTER_LOG_DAYS = 6
+
+
+def counter_log_add(log: list, minute: int, burner_total: int, offline_total: int, burner_on: bool, offline: bool) -> None:
+    flags = [int(bool(burner_on)), int(bool(offline))]
+    if log and log[-1][3:] == flags:
+        return
+    log.append([minute, burner_total, offline_total, *flags])
+    cut = minute - COUNTER_LOG_DAYS * 1440
+    while len(log) > 2 and log[1][0] <= cut:
+        del log[0]
+
+
+def counters_at(log: list, minute: int) -> tuple[int, int] | None:
+    """Burner and offline minutes counted up to the given epoch minute (None: log too short)."""
+    best = None
+    for e in log:
+        if e[0] > minute:
+            break
+        best = e
+    if best is None:
+        return None
+    dt = minute - best[0]
+    return best[1] + dt * best[3], best[2] + dt * best[4]
+
+
+def reading_rows(snaps: list[dict], lph: float, limit: int = 10) -> list[dict]:
+    """Gauge readings side by side with the burner oil of exactly the same period."""
+    rows = []
+    for a, b in zip(snaps, snaps[1:]):
+        if a.get("bmin") is None or b.get("bmin") is None:
+            continue
+        hours = (datetime.fromisoformat(b["at"]) - datetime.fromisoformat(a["at"])).total_seconds() / 3600
+        burner_h = (b["bmin"] - a["bmin"]) / 60
+        rows.append({"from": a["at"], "to": b["at"], "hours": round(hours, 1),
+                     "fox": round(a["level"] - b["level"], 1), "burner_h": round(burner_h, 2),
+                     "burner": round(burner_h * lph, 1),
+                     "gaps_min": max(0, b.get("off", 0) - a.get("off", 0))})
+    return rows[-limit:]

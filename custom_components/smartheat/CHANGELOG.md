@@ -1,5 +1,13 @@
 # SmartHeat – Änderungen
 
+## 0.25.0
+
+- Grundriss bearbeiten: Klimaanlagen lassen sich jetzt drehen (in 90°-Schritten, ein Pfeil zeigt die Blasrichtung), länger/kürzer machen und zurücksetzen – wie die Heizkörper.
+- Ölabgleich mit dem Oilfox über exakt denselben Zeitraum: Der Oilfox misst einmal am Tag zur selben Uhrzeit, der Wert kommt erst später in Home Assistant an. SmartHeat nimmt jetzt den Messzeitpunkt (Oilfox-Sensor „lastMeasurement“, wird automatisch am selben Gerät erkannt oder in Einstellungen → Energie gewählt) und zählt die Brennerminuten genau bis zu diesem Moment – nicht bis Mitternacht und nicht bis zum Eintreffen des Werts.
+- Neu: Tabelle „Oilfox gegen Brenner“ je Messung (von Messung zu Messung, gleicher Zeitraum auf beiden Seiten).
+- Der geschätzte aktuelle Tankinhalt zieht nur noch das Öl seit der echten Messung ab.
+- Hinweis: Die bisher gesammelten Abgleichsdaten (mit der Ankunftszeit statt der Messzeit) werden einmalig verworfen; der Abgleich beginnt neu und braucht wieder mindestens 5 Tage.
+
 ## 0.24.0
 
 - Grundriss bearbeiten per Drag & Drop: unter Grundriss „Heizkörper & Klimaanlagen verschieben“.

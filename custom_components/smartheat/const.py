@@ -90,6 +90,7 @@ DEFAULT_SETTINGS = {
     "weekly_report_time": "18:00",
     # oil (Oilfox etc.)
     "oil_entities": [],            # tank level sensors in litres (summed)
+    "oil_time_entity": "",         # timestamp of the gauge's measurement ("" = found on the gauge's device)
     "oil_price": 1.00,             # €/l
     "oil_refill_threshold": 50,    # litres rise = refill
     "oil_warn_litres": 500,

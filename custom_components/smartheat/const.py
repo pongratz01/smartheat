@@ -175,6 +175,8 @@ DEFAULT_SETTINGS = {
     # notifications
     "notify_targets": [],          # [{"service": "mobile_app_x", "name": "Max", "events": [...]}]
     "notify_presence": True,       # only people at home, others on arrival
+    # sent as critical notification (Companion App: through silent mode / focus), at once, also in quiet hours
+    "notify_critical": ["boiler_error", "boiler_mixer", "boiler_offline", "no_heat"],
     "notify_person_map": {},       # service -> person.x ("-" = always deliver)
     "notify_quiet_start": "22:00",
     "notify_quiet_end": "07:00",

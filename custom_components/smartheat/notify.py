@@ -78,6 +78,11 @@ NEW_KINDS = {"boiler_error": "no_heat", "boiler_mixer": "no_heat", "boiler_offli
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
 # Delivered to everybody, also when away (they concern the absent people themselves)
 ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill", "oil_mismatch"}
+# Companion App: iOS critical alert (through silent mode and focus), Android alarm channel
+CRITICAL_DATA = {
+    "push": {"sound": {"name": "default", "critical": 1, "volume": 1.0}, "interruption-level": "critical"},
+    "ttl": 0, "priority": "high", "channel": "alarm_stream",
+}
 # Pointless later – only for people at home right now
 NO_QUEUE = {"valve_exercise"}
 # Everything else goes to people at home; others get it on arrival if still unresolved.
@@ -294,8 +299,13 @@ class Notifier:
         return res
 
     # ------------------------------------------------------------ sending
+    def critical(self, kind: str) -> bool:
+        return kind in (self.settings.get("notify_critical") or [])
+
     def _deliver_now(self, kind: str, person: str | None, nobody_home: bool, quiet: bool) -> str:
         """'send', 'queue' or 'drop' for one device."""
+        if self.critical(kind):
+            return "send"          # errors: at once, to everybody subscribed, also in quiet hours
         if not self.settings.get("notify_presence", True) or person is None:
             home = True
         else:
@@ -342,7 +352,8 @@ class Notifier:
             action = self._deliver_now(kind, self.person_for(dev), nobody, quiet)
             if action == "send":
                 if await self.async_send(dev, title, text, f"smartheat_{kind}_{area_id or 'house'}",
-                                         self.manager.notify_actions(kind, area_id, data)):
+                                         self.manager.notify_actions(kind, area_id, data),
+                                         critical=self.critical(kind)):
                     sent += 1
             elif action == "queue":
                 self._enqueue(dev, kind, area_id, data, now)
@@ -385,7 +396,8 @@ class Notifier:
                 title, text = msg
                 text = f"{text} (seit {dt_util.as_local(created).strftime('%H:%M')} Uhr)"
                 if await self.async_send(dev, title, text, f"smartheat_{item['kind']}_{item['area_id'] or 'house'}",
-                                         self.manager.notify_actions(item["kind"], item["area_id"], item["data"])):
+                                         self.manager.notify_actions(item["kind"], item["area_id"], item["data"]),
+                                         critical=self.critical(item["kind"])):
                     sent += 1
             if not items:
                 del queue[dev]
@@ -393,7 +405,7 @@ class Notifier:
         return sent
 
     async def async_send(self, service: str, title: str, text: str, tag: str | None = None,
-                         actions: list[dict] | None = None) -> bool:
+                         actions: list[dict] | None = None, critical: bool = False) -> bool:
         service = service.removeprefix("notify.")
         if not self.hass.services.has_service("notify", service):
             _LOGGER.warning("SmartHeat: Benachrichtigungsdienst notify.%s nicht gefunden", service)
@@ -402,6 +414,8 @@ class Notifier:
         if service.startswith("mobile_app_"):
             data["data"] = {"group": "smartheat", **({"tag": tag} if tag else {}),
                             **({"actions": actions} if actions else {})}
+            if critical:
+                data["data"].update(CRITICAL_DATA)
         try:
             await self.hass.services.async_call("notify", service, data, blocking=False)
             return True

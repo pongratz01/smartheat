@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.21.0"
+VERSION = "0.22.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -192,6 +192,9 @@ async def ws_save_settings(hass, connection, msg):
                 clean[key] = str(value or "")
             else:
                 clean[key] = type(default)(value)
+    if "notify_critical" in clean:
+        clean["notify_critical"] = [k for k in clean["notify_critical"] if k in EVENT_KINDS] \
+            if isinstance(clean["notify_critical"], list) else DEFAULT_SETTINGS["notify_critical"]
     if "notify_targets" in clean:
         clean["notify_targets"] = [
             {"service": str(t["service"]).removeprefix("notify."), "name": str(t.get("name") or ""),
@@ -346,13 +349,20 @@ def ws_device_entities(hass, connection, msg):
     })
 
 
-@websocket_api.websocket_command({vol.Required("type"): "smartheat/notify/test", vol.Required("service"): str})
+@websocket_api.websocket_command({vol.Required("type"): "smartheat/notify/test", vol.Required("service"): str,
+                                  vol.Optional("critical", default=False): bool})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_notify_test(hass, connection, msg):
-    ok = await _mgr(hass).notifier.async_send(
-        msg["service"], "SmartHeat", "Test: So sehen Benachrichtigungen von deiner Heizung aus. 🔥"
-    )
+    n = _mgr(hass).notifier
+    if not msg["critical"]:
+        ok = await n.async_send(msg["service"], "SmartHeat", "Test: So sehen Benachrichtigungen von deiner Heizung aus. 🔥")
+    else:
+        svc = msg["service"].removeprefix("notify.")
+        ok = False
+        for dev in n.group_members(svc) or [svc]:      # groups: each phone gets the critical payload
+            ok = await n.async_send(dev, "SmartHeat – kritisch", "Test: So kommt eine kritische Meldung "
+                                    "(z. B. Kesselfehler) – auch bei Lautlos.", critical=True) or ok
     connection.send_result(msg["id"], {"ok": ok})
 
 

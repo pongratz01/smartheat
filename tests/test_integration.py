@@ -544,6 +544,33 @@ async def test_notifications_presence_groups(hass, setup):
     before = {k: len(v) for k, v in got.items()}
     await n.async_handle("window_long", area.id, {"minutes": 20})
     assert all(len(got[k]) == before[k] + 1 for k in got)
+    assert "push" not in got["papa"][-1]["data"]                        # normal message
+
+    # critical: errors come at once, also in quiet hours and to people away, as critical alert
+    await mgr.async_save_settings({
+        "notify_quiet_start": "00:00", "notify_quiet_end": "23:59",
+        "notify_targets": [{"service": "eltern", "events": ["no_heat", "mould_risk"]}]})
+    assert mgr.store.settings["notify_critical"] == ["boiler_error", "boiler_mixer", "boiler_offline", "no_heat"]
+    hass.states.async_set("person.papa", "home")
+    before = {k: len(v) for k, v in got.items()}
+    await n.async_handle("boiler_error", None, {"text": "BM8: 0x5945"})     # "no_heat" group -> eltern
+    assert len(got["papa"]) == before["papa"] + 1 and len(got["mama"]) == before["mama"] + 1 and len(got["kind"]) == before["kind"]
+    d = got["mama"][-1]["data"]
+    assert d["push"]["sound"]["critical"] == 1 and d["channel"] == "alarm_stream" and d["priority"] == "high"
+    # a normal message in quiet hours is held back
+    room.mould = SimpleNamespace(level="high")
+    n._last.clear()
+    await n.async_handle("mould_risk", area.id, {"surface_rh": 84})
+    assert len(got["papa"]) == before["papa"] + 1
+    # critical test from the panel for a group: each phone gets the critical payload
+    ws = await ws_factory(hass)
+    await ws.send_json({"id": 95, "type": "smartheat/notify/test", "service": "eltern", "critical": True})
+    assert (await ws.receive_json())["result"]["ok"]
+    assert got["papa"][-1]["data"]["push"]["sound"]["critical"] == 1 and got["mama"][-1]["title"] == "SmartHeat – kritisch"
+    # choose in the panel: only boiler errors critical
+    await ws.send_json({"id": 96, "type": "smartheat/settings/save", "settings": {"notify_critical": ["boiler_error", "nonsense"]}})
+    assert (await ws.receive_json())["success"]
+    assert mgr.store.settings["notify_critical"] == ["boiler_error"]
 
 
 async def test_v08_energy_pv_profiles_assist(hass, setup, freezer):

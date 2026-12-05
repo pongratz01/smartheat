@@ -1993,7 +1993,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
               <option value="-" ${(s.notify_person_map || {})[svc] === "-" ? "selected" : ""}>niemandem – immer zustellen</option></select>
             ${homeBadge(inf.home)}${inf.pending ? `<span class="badge warnb">${inf.pending} Nachricht${inf.pending > 1 ? "en" : ""} warten auf Ankunft</span>` : ""}</div>`;
       return `<div class="therm"><div class="therm-head">${icon(inf.group ? "home" : "bell")}<span class="n">${esc(inf.group ? `Gruppe „${svc}“` : pretty(svc))}</span>
-          ${t ? `<button class="btn ghost" data-act="ntest" data-svc="${esc(svc)}">Test senden</button>` : ""}
+          ${t ? `<button class="btn ghost" data-act="ntest" data-svc="${esc(svc)}">Test senden</button> <button class="btn ghost" data-act="ntestc" data-svc="${esc(svc)}">Kritisch testen</button>` : ""}
           <label class="switch"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" ${t ? "checked" : ""}><span></span></label></div>
         ${who}
         ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) || (({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low" })[k] && t.events.includes(({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low" })[k]) && !(t.events_off || []).includes(k)) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
@@ -2015,8 +2015,12 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       ${groups.length ? `<div class="section" style="margin-top:6px">Gruppen</div>${groups.map(card).join("")}` : ""}
       ${devices.length ? `<div class="section">Einzelne Geräte</div>${devices.map(card).join("")}` : ""}
       ${!services.length ? `<p class="sub">Kein Benachrichtigungsdienst gefunden. Installiere die Home-Assistant-App auf deinem Handy, dann erscheint es hier.</p>` : ""}
+      <div class="section" style="margin-top:14px">Kritische Benachrichtigungen</div>
+      <p class="sub" style="margin:0 0 8px">Diese Meldungen kommen als <b>kritische Benachrichtigung</b>: sofort, auch in der Ruhezeit und an alle Empfänger (auch unterwegs). Auf dem iPhone mit Ton trotz Lautlos und Fokus, auf Android über den Alarm-Kanal. Alles andere kommt normal.</p>
+      <div class="checks">${Object.keys(labels).filter((k) => k !== "weekly_report").map((k) => `<label><input type="checkbox" data-act="ncrit" data-ev="${k}" ${(s.notify_critical || []).includes(k) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>
+      <p class="hint">iPhone: Beim ersten Mal fragt die Home-Assistant-App, ob kritische Hinweise erlaubt sind – mit „Erlauben“ bestätigen (sonst in den iPhone-Einstellungen → Mitteilungen → Home Assistant → Kritische Hinweise).</p>
       <div class="rows" style="margin-top:14px">
-        <span class="lbl">Ruhezeit<small>Leer lassen = keine Ruhezeit.</small></span>
+        <span class="lbl">Ruhezeit<small>Leer lassen = keine Ruhezeit. Kritische Benachrichtigungen kommen trotzdem.</small></span>
         <span><input type="time" data-act="gset" data-k="notify_quiet_start" value="${esc(s.notify_quiet_start)}"> bis <input type="time" data-act="gset" data-k="notify_quiet_end" value="${esc(s.notify_quiet_end)}"> Uhr</span>
         <span class="lbl">„Fenster zu lange offen“ nach</span><span><input type="number" data-act="gset" data-k="window_long_minutes" value="${esc(s.window_long_minutes)}" min="5" max="240" step="5"> Minuten</span>
         <span class="lbl">„Batterie fast leer“ ab</span><span><input type="number" data-act="gset" data-k="battery_low" value="${esc(s.battery_low)}" min="5" max="50" step="5"> %</span>
@@ -2175,6 +2179,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           if (el.value) map[el.dataset.svc] = el.value; else delete map[el.dataset.svc];
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { notify_person_map: map } });
           this.config.notify_info = await this.ws("smartheat/notify/info"); this.render(); this.toast("Gespeichert"); break; }
+        case "ntestc": { const r = await this.ws("smartheat/notify/test", { service: el.dataset.svc, critical: true }); this.toast(r.ok ? "Kritische Testnachricht verschickt." : "Konnte nicht gesendet werden."); break; }
         case "ntest": { const r = await this.ws("smartheat/notify/test", { service: el.dataset.svc }); this.toast(r.ok ? "Testnachricht verschickt." : "Konnte nicht gesendet werden."); break; }
         case "rset": this.change((x) => { const k = el.dataset.k; x[k] = (k === "window_action" || k === "ac_entity") ? (el.value || null) : el.value === "" ? null : Number(el.value); }); break;
         case "profedit": this.st.profile = el.dataset.p; this.render(); break;
@@ -2184,6 +2189,10 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "delroom": if (!confirm("Diesen Raum wirklich aus SmartHeat entfernen?")) break;
           await this.ws("smartheat/room/delete", { area_id: this.st.room }); delete this.config.rooms[this.st.room]; delete this.status.rooms[this.st.room];
           this.dirty = false; this.go("home"); break;
+        case "ncrit": { const c = new Set(this.config.settings.notify_critical || []);
+          el.checked ? c.add(el.dataset.ev) : c.delete(el.dataset.ev);
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { notify_critical: [...c] } });
+          this.toast("Gespeichert"); break; }
         case "acht": case "achtcopy": { const t = JSON.parse(JSON.stringify(this.config.settings.ac_heat_times || {}));
           if (el.dataset.act === "acht") { if (!el.value) break; t[el.dataset.day] = { ...(t[el.dataset.day] || { from: "07:30", until: "21:00" }), [el.dataset.k]: el.value }; }
           else for (const d of ["tue", "wed", "thu", "fri"]) t[d] = { ...(t.mon || { from: "07:30", until: "21:00" }) };

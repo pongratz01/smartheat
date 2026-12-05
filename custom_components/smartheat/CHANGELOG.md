@@ -1,5 +1,12 @@
 # SmartHeat – Änderungen
 
+## 0.22.0
+
+- Kritische Benachrichtigungen: Fehler und kritische Meldungen kommen als kritische Benachrichtigung der Home-Assistant-App. Auf dem iPhone mit Ton trotz Lautlos und Fokus, auf Android über den Alarm-Kanal. Alles andere kommt wie bisher normal.
+- Welche Meldungen kritisch sind, lässt sich unter Benachrichtigungen ankreuzen. Vorbelegt: Kessel meldet einen Fehler, Mischer reagiert nicht, keine Daten vom Kessel, Heizkörper wird nicht warm.
+- Kritische Meldungen kommen sofort, auch in der Ruhezeit und auch an Empfänger, die gerade nicht zu Hause sind.
+- Neuer Knopf „Kritisch testen“ je Gerät und Gruppe. Bei Gruppen bekommt jedes Handy die kritische Variante.
+
 ## 0.21.0
 
 - Neue Seite „Heizsystem“ (oben neben „Energie“): gezeichnete Anlage mit allen Werten auf einen Blick.

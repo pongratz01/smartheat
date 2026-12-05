@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -195,7 +195,8 @@ async def ws_save_settings(hass, connection, msg):
     if "notify_targets" in clean:
         clean["notify_targets"] = [
             {"service": str(t["service"]).removeprefix("notify."), "name": str(t.get("name") or ""),
-             "events": [e for e in t.get("events", []) if e in EVENT_KINDS]}
+             "events": [e for e in t.get("events", []) if e in EVENT_KINDS],
+             "events_off": [e for e in t.get("events_off", []) if e in EVENT_KINDS]}
             for t in clean["notify_targets"] if isinstance(t, dict) and t.get("service")
         ]
     if clean.get("free_day_profile", "sun") not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):

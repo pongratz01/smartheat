@@ -42,6 +42,9 @@ EVENT_KINDS = {
     "legionella_due": timedelta(days=3),
     "rain_window": timedelta(minutes=30),
     "season_hint": timedelta(days=2),
+    "boiler_error": timedelta(hours=12),
+    "boiler_mixer": timedelta(hours=12),
+    "boiler_offline": timedelta(hours=12),
 }
 EVENT_LABELS = {
     "window_long": "Fenster zu lange offen",
@@ -64,7 +67,12 @@ EVENT_LABELS = {
     "legionella_due": "Legionellenschutz überfällig",
     "rain_window": "Fenster offen und es regnet",
     "season_hint": "Heizsaison umschalten?",
+    "boiler_error": "Kessel meldet einen Fehler",
+    "boiler_mixer": "Heizkreis-Mischer reagiert nicht",
+    "boiler_offline": "Keine Daten vom Kessel",
 }
+# Added later: delivered where "no_heat" (heating problems) is on, unless switched off explicitly
+NEW_KINDS = {"boiler_error", "boiler_mixer", "boiler_offline"}
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
 # Delivered to everybody, also when away (they concern the absent people themselves)
 ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill"}
@@ -129,6 +137,18 @@ class Notifier:
                 f"Das Thermostat heizt seit {data.get('minutes')} Minuten, aber der Raum bleibt bei {_fmt(data.get('temp', 0))} °C. "
                 "Läuft die Heizung (Kessel/Wärmepumpe)? Ventil fest oder Luft im Heizkörper?"
             )
+        if kind == "boiler_error":
+            return "Kessel meldet einen Fehler", f"Der Kessel meldet: {data.get('text')}. Bitte am Bedienmodul nachsehen."
+        if kind == "boiler_mixer":
+            flow, target = data.get("flow"), data.get("target")
+            vals = f" (Vorlauf {_fmt(flow)} °C statt {_fmt(target)} °C)" if flow is not None and target is not None else ""
+            return "Heizkreis-Mischer reagiert nicht", (
+                f"Der Vorlauf ist seit 30 Minuten deutlich zu heiß{vals}. Mischermotor prüfen – "
+                "am 04.12. half es, die Heizung kurz stromlos zu machen.")
+        if kind == "boiler_offline":
+            return "Keine Daten vom Kessel", (
+                f"Seit {data.get('minutes')} Minuten kommen keine Werte vom Kessel (CAN-Bus/Raspberry Pi). "
+                "Die Heizung läuft davon unabhängig weiter.")
         if kind == "oil_low":
             days = data.get("days")
             reach = f" – reicht bei diesem Wetter noch etwa {days} Tage" if days else ""
@@ -236,7 +256,9 @@ class Notifier:
         """device service -> names of the targets (devices/groups) it came from."""
         out: dict[str, list[str]] = {}
         for t in self.settings.get("notify_targets", []):
-            if kind not in t.get("events", DEFAULT_EVENTS):
+            events = t.get("events", DEFAULT_EVENTS)
+            if kind not in events and not (kind in NEW_KINDS and "no_heat" in events
+                                           and kind not in t.get("events_off", [])):
                 continue
             svc = t["service"].removeprefix("notify.")
             members = self.group_members(svc)

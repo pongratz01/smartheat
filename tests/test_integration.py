@@ -1606,3 +1606,84 @@ async def test_thermostat_coming_online_is_no_manual_change(hass, setup, freezer
                                                       "min_temp": 5, "max_temp": 30})
     await tick()
     assert room.override and room.override["temp"] == 14.0
+
+
+async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
+    """Olymp H220 on the CAN bus (olymp-can-mqtt): found by unique id, only read."""
+    area, calls, client, set_state, ws_factory = setup
+    _t = dt_util.now() + timedelta(days=1)
+    freezer.move_to(dt_util.as_utc(_t.replace(hour=10, minute=0, second=0, microsecond=0)))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    reg = er.async_get(hass)
+    ents = {}
+    for dom, key in [("sensor", "aussen"), ("sensor", "kessel_ist"), ("sensor", "vorlauf_ist"), ("sensor", "vorlauf_soll"),
+                     ("sensor", "feststoffkessel"), ("sensor", "fehler"), ("sensor", "oel_heute"),
+                     ("binary_sensor", "brenner"), ("binary_sensor", "pumpe"), ("binary_sensor", "mischer_alarm")]:
+        ents[key] = reg.async_get_or_create(dom, "mqtt", f"olymp_h220_{key}", suggested_object_id=f"olymp_heizung_{key}").entity_id
+
+    def boiler(**kw):
+        for k, v in kw.items():
+            hass.states.async_set(ents[k], str(v), {"unit_of_measurement": "°C"} if isinstance(v, float) else {})
+    events = []
+    hass.bus.async_listen(f"{DOMAIN}_event", lambda e: events.append(e.data))
+    await mgr.async_save_settings({"outdoor_temp_entity": "", "weather_entity": "", "no_heat_minutes": 30})
+    boiler(aussen=-3.5, kessel_ist=62.0, vorlauf_ist=48.0, vorlauf_soll=50.0, feststoffkessel=7.7, fehler="OK",
+           oel_heute=1.2, brenner="on", pumpe="off", mischer_alarm="off")
+    flat = {d: [{"start": "00:00", "temp": 22.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv"}], "schedule": flat, "night_setback": {"enabled": False}}),
+        push_schedule=False)
+    hass.states.async_set("climate.bad_trv", "heat", {"temperature": 22.0, "current_temperature": 18.0, "hvac_action": "heating",
+                                                      "min_temp": 5, "max_temp": 30})
+
+    async def tick(minutes=1):
+        for _ in range(minutes):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await tick(5)
+    assert mgr.boiler.found and mgr.boiler.online()
+    assert mgr.outdoor_temp == -3.5 and mgr.outdoor_source == ents["aussen"]    # outdoor from the boiler
+    st = mgr.house_status()["boiler"]
+    assert st["kessel_ist"] == 62.0 and st["burner"] is True and st["pump"] is False
+    assert st["today"]["ww_min"] >= 4 and st["today"]["heat_min"] == 0          # burner only for the storage
+    # heating circuit off (BM8 time program): the radiator cannot get warm – no false alarm
+    await tick(40)
+    assert room.no_heat is None and not any(e["type"] == "no_heat" for e in events)
+    day = mgr.energy.data["days"][dt_util.now().date().isoformat()]
+    assert day["wait_min"] >= 30                                                 # rooms waited for heat
+    # circuit on, burner on: heating minutes; the radiator stays cold for 30 min -> real alarm
+    boiler(pumpe="on")
+    await tick(35)
+    assert mgr.house_status()["boiler"]["today"]["heat_min"] >= 30
+    assert any(e["type"] == "no_heat" for e in events)
+    # wood stove from the solid fuel sensor (no own entity set)
+    boiler(feststoffkessel=68.0)
+    assert mgr.storage.wood_active()
+    # mixer alarm and error code of the bus service -> notifications (once)
+    boiler(mischer_alarm="on", fehler="BM8: 0x5945")
+    await tick(3)
+    assert [e["type"] for e in events].count("boiler_mixer") == 1
+    assert [e for e in events if e["type"] == "boiler_error"][0]["text"] == "BM8: 0x5945"
+    # bus service silent for 30 min
+    hass.states.async_set(ents["brenner"], "unavailable")
+    await tick(31)
+    assert any(e["type"] == "boiler_offline" for e in events)
+    assert mgr.house_status()["boiler"]["online"] is False
+
+    # learned: rooms want heat from 05:00, the circuit only starts at 06:00 -> hint
+    days = mgr.energy.data["days"]
+    base = dt_util.now().date()
+    for i in range(1, 4):
+        days[(base - timedelta(days=i)).isoformat()] = {"oil": 0.0, "hdd": 0.0, "rod_wh": 0.0, "pv_wh": 0.0, "ac_pv_min": 0,
+                                                        "pump_first": 360, "pump_last": 1319, "wait_first": 300, "wait_min": 60}
+    st = mgr.house_status()["boiler"]
+    assert st["circuit"] == {"start": "06:00", "end": "22:00"}
+    assert st["advice"] == {"want": "05:00", "start": "06:00", "suggest": "04:30", "minutes": 60}
+    # switched off: SmartHeat ignores the boiler
+    await mgr.async_save_settings({"boiler_use": False})
+    assert mgr.house_status()["boiler"] == {"found": False}

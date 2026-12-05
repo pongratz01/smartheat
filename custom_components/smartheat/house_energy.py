@@ -88,6 +88,7 @@ class EnergyTracker:
             ac_wh = ac_pv_rooms * float(s["ac_power_default"]) / 60
             day["pv_wh"] += ac_wh
             self.data["pv_wh_total"] = self.data.get("pv_wh_total", 0.0) + ac_wh
+        self.manager.boiler.tick(now, day)
         self.manager.storage.tick(now, rod_on, day)
         self._check_warning(now)
 
@@ -190,6 +191,8 @@ class StorageMonitor:
         """Wood/coal stove next to the cabinet is running (optional entity)."""
         s = self.settings
         ent = s.get("wood_entity")
+        if not ent and self.manager.boiler.found:
+            ent = self.manager.boiler.ents.get("feststoffkessel")     # solid fuel sensor of the boiler control
         st = self.hass.states.get(ent) if ent else None
         if st is None:
             return False
@@ -225,7 +228,12 @@ class StorageMonitor:
         self.data["wood_on"] = wood
         if wood:
             day["wood_min"] = day.get("wood_min", 0) + 1
-        if self.detector.add(now, mean, rod_on) and not wood:
+        charging = self.detector.add(now, mean, rod_on)
+        boiler = self.manager.boiler
+        if boiler.online():
+            if boiler.on("brenner"):
+                day["boiler_min"] = day.get("boiler_min", 0) + 1     # measured: the burner runs
+        elif charging and not wood:
             day["boiler_min"] = day.get("boiler_min", 0) + 1
         if rod_on:
             day["rod_min"] = day.get("rod_min", 0) + 1
@@ -259,7 +267,8 @@ class StorageMonitor:
             "mean": round(mean_temp(top, bottom), 1) if mean_temp(top, bottom) is not None else None,
             "kwh": round(k, 1) if (k := stored_kwh(float(s["storage_volume"]), top, bottom)) is not None else None,
             "charging": self.detector.charging,
-            "wood_configured": bool(s.get("wood_entity")),
+            "wood_configured": bool(s.get("wood_entity") or (self.manager.boiler.found and self.manager.boiler.ents.get("feststoffkessel"))),
+            "boiler_measured": self.manager.boiler.online(),
             "wood_on": self.wood_active(),
             "wood_min_today": today.get("wood_min", 0),
             "last_hot": last,

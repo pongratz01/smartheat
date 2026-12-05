@@ -25,6 +25,7 @@ from .const import (
     STATIC_URL,
 )
 from .house_energy import EnergyTracker, PvController, StorageMonitor
+from .boiler import BoilerMonitor
 from .notify import Notifier
 from .ac_control import AcController
 from .links import normalize_links, target_conflicts, window_group
@@ -57,6 +58,7 @@ class SmartHeatManager:
         self.pv = PvController(hass, self)
         self.ac = AcController(hass, self)
         self.storage = StorageMonitor(hass, self)
+        self.boiler = BoilerMonitor(hass, self)
         self._forecast_at: datetime | None = None
         self.sunny_hours: set[int] = set()
         self.daily_forecast: list[dict] = []
@@ -767,6 +769,10 @@ class SmartHeatManager:
         weather = self.weather_entity()
         temp = self._read(s.get("outdoor_temp_entity"))
         source = s.get("outdoor_temp_entity") if temp is not None else None
+        if temp is None and self.boiler.found:
+            # outdoor sensor of the boiler control (CAN bus) – a real local sensor, before the forecast
+            temp = self.boiler.num("aussen") if self.boiler.online() else None
+            source = self.boiler.ents.get("aussen") if temp is not None else None
         if temp is None and weather:
             temp = self._read(weather, "temperature")
             source = weather if temp is not None else None
@@ -817,6 +823,7 @@ class SmartHeatManager:
                 if self.returning else None
             ),
             "season_active": self.season_active(),
+            "boiler": self.boiler.status(),
             "out_of_season": self.out_of_season(),
             "exercise_active": self.exercise_active(),
             "exercise_last": self.store.runtime.get("exercise", {}).get("last"),
@@ -995,6 +1002,12 @@ class SmartHeatManager:
             return not self.exercise_active()
         if kind == "oil_low":
             return self.energy.data.get("warned") is None
+        if kind == "boiler_mixer":
+            return not self.boiler.on("mischer_alarm")
+        if kind == "boiler_offline":
+            return self.boiler.online()
+        if kind == "boiler_error":
+            return self.boiler.status().get("error") is None
         if kind == "hot_water_low":
             return not self.storage.data.get("low_warned")
         if kind == "legionella_due":

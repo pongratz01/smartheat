@@ -1,5 +1,17 @@
 # SmartHeat – Änderungen
 
+## 0.18.0
+
+- Kessel eingebunden (Olymp H220 über CAN-Bus, Dienst olymp-can-mqtt). SmartHeat findet die Entitäten selbst und liest nur, am Kessel wird nichts verstellt.
+- Neue Karte „Kessel“ (Energie): Brenner, Heizkreis, Kessel-, Vorlauf- und Warmwasser-Temperatur (Ist/Soll), Außen, Holzofen, Brennerzeit heute (Heizkreis / nur Speicher-Warmwasser), Starts, Öl heute, Mischerfahrten.
+- Brennerzeit gemessen statt geschätzt: Die Speicher-Karte zeigt „Heute geladen“ aus der echten Brennerlaufzeit.
+- Außentemperatur vom Kessel als Ersatz, wenn der eigene Außensensor fehlt (vor der Wettervorhersage).
+- Holzofen: Der Feststoffkessel-Fühler des Reglers wird automatisch verwendet, wenn kein eigener Sensor eingetragen ist.
+- Keine Fehlalarme „Heizkörper wird nicht warm“ mehr, solange die Heizkreispumpe aus ist (Zeitprogramm am Bedienmodul).
+- Bei den Räumen steht, wenn der Heizkreis gerade aus ist, ab wann er meist läuft.
+- SmartHeat lernt die Laufzeit des Heizkreises. Wollen die Räume regelmäßig früher warm werden, kommt ein Hinweis mit einer vorgeschlagenen Startzeit für das Bedienmodul.
+- Neue Meldungen: Mischer reagiert nicht, Fehlermeldung des Kessels, keine Daten vom Kessel (30 min). Sie gehen an alle, die „Heizkörper wird nicht warm“ bekommen. Einzeln abschaltbar.
+
 ## 0.17.0
 
 - Klimaanlagen mit echten Stromwerten: SmartHeat findet Leistungssensor und Stromzähler am Gerät selbst (Midea: „Echtzeit-Leistung“ und „Gesamtenergieverbrauch“). Beide lassen sich auch von Hand wählen.

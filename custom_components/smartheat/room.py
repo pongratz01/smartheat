@@ -719,6 +719,7 @@ class RoomController:
             d and d.control and d.hvac == "heat" and d.temp is not None and cur is not None
             and d.temp - cur >= 1.0 and d.reason not in ("window", "exercise") and not self._window_raw_open
             and self.status_heating()
+            and self.manager.boiler.heat_available() is not False     # circuit pump off: no hot water anyway
         )
         if not demand:
             self._noheat = None

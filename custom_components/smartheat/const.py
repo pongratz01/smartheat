@@ -178,6 +178,7 @@ DEFAULT_SETTINGS = {
     "notify_quiet_end": "07:00",
     "window_long_minutes": 20,
     "battery_low": 15,
+    "boiler_use": True,            # use the Olymp boiler (CAN bus via olymp-can-mqtt) when found
 }
 
 DEFAULT_HEAT_RATE = 1.5  # °C per hour until SmartHeat has learned the room

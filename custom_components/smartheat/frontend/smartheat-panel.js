@@ -412,6 +412,13 @@ class SmartHeatPanel extends HTMLElement {
 
   /* -------------------------------------------------------------- texts */
   sentence(s) {
+    const r = this._sentence(s); const b = (this.status.house || {}).boiler;
+    if (s && b && b.found && b.online && b.pump === false && s.hvac !== "off" && s.target != null && s.current_temperature != null
+        && s.target - s.current_temperature >= 0.5 && ["schedule", "preheat", "override", "boost"].includes(s.reason))
+      r.sub = `Der Heizkreis am Kessel ist gerade aus${b.circuit ? ` (läuft meist ${b.circuit.start}–${b.circuit.end} Uhr)` : ""} – bis dahin kommt keine Wärme in den Heizkörper.`;
+    return r;
+  }
+  _sentence(s) {
     if (!s) return { ico: "clock", cls: "", say: "Wird eingerichtet …", sub: "" };
     const until = s.until ? `${dayWord(s.until)}${hhmm(s.until)}` : "";
     const nextTxt = s.until && s.next_temp != null ? `Ab ${until} ${deg(s.next_temp)}` : "";
@@ -740,6 +747,11 @@ class SmartHeatPanel extends HTMLElement {
     for (const sr of h.slow_rooms || []) notes.push(["blue", "rise", `${this.area(sr.area_id).name} wird deutlich langsamer warm`, `Nur ${num(sr.rate)} °C pro Stunde (andere Räume ~${num(sr.median)}). Heizkörper entlüften oder hydraulischen Abgleich prüfen lassen.`, sr.area_id]);
     if (this.suggestions && this.suggestions.length) notes.push(["blue", "clock", `${this.suggestions.length} Vorschlag${this.suggestions.length > 1 ? "e" : ""} für eure Heizzeiten`, "Aus euren Heimkehrzeiten gelernt – unter Einstellungen → Heizplan-Vorschläge.", null, "suggest"]);
     if (h.energy && h.energy.level != null && h.energy.reach_days != null && h.energy.reach_days <= this.config.settings.oil_warn_days) notes.push(["warn", "drop", "Heizöl wird knapp", `Noch etwa ${Math.round(h.energy.level)} l – reicht bei diesem Wetter ~${h.energy.reach_days} Tage.`, null]);
+    const bo = h.boiler || {};
+    if (bo.found && bo.mixer_alarm) notes.push(["warn", "flame", "Heizkreis-Mischer reagiert nicht", `Vorlauf ${deg(bo.vorlauf_ist)} statt ${deg(bo.vorlauf_soll)} – Mischermotor prüfen.`, null]);
+    if (bo.found && bo.error) notes.push(["warn", "flame", "Kessel meldet einen Fehler", bo.error, null]);
+    if (bo.found && !bo.online) notes.push(["warn", "flame", "Keine Daten vom Kessel", "Der CAN-Bus-Dienst auf dem Raspberry Pi sendet nichts. Die Heizung selbst läuft weiter.", null]);
+    if (bo.found && bo.advice) notes.push(["blue", "clock", "Heizkreis startet zu spät", `Räume wollen ab ${bo.advice.want} Uhr Wärme, der Heizkreis läuft erst ab ${bo.advice.start} Uhr. Heizzeit am Bedienmodul auf ${bo.advice.suggest} Uhr vorstellen.`, null]);
     if (h.storage && h.storage.configured && h.storage.hot_water_low) notes.push(["warn", "drop", "Warmwasser wird knapp", `Oben im Speicher nur noch ${deg(h.storage.top)}.`, null]);
     if (h.storage && h.storage.configured && h.storage.legionella_due && this.config.settings.legionella_enabled && this.config.settings.storage_type === "dhw" && h.storage.last_hot) notes.push(["blue", "sun", "Legionellenschutz steht an", "Der Speicher soll diese Woche einmal auf 60 °C – SmartHeat nutzt dafür den nächsten Sonnenstrom.", null]);
     for (const id of h.rain_rooms || []) notes.push(["warn", "rain", `${this.area(id).name}: Fenster offen – es regnet`, "Bitte das Fenster schließen.", id]);
@@ -1597,6 +1609,32 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     if (this.st.view === "energy") this.render();
   }
 
+  _boilerCard(b) {
+    const t = b.today || {};
+    const v = (x) => (x != null ? deg(x) : "–");
+    const state = !b.online ? `<span class="badge warnb">keine Daten vom Kessel</span>`
+      : `${b.burner ? `<span class="badge warnb">Brenner an</span>` : `<span class="badge">Brenner aus</span>`} ${b.pump ? `<span class="badge ok">Heizkreis läuft</span>` : `<span class="badge">Heizkreis aus</span>`}${b.dhw_enabled === false ? ` <span class="badge">Warmwasser gesperrt (Zeitprogramm)</span>` : ""}${b.mixer ? ` <span class="badge">Mischer fährt ${b.mixer === "warmer" ? "wärmer" : "kälter"}</span>` : ""}`;
+    const a = b.advice;
+    return `<div class="card"><span class="h2">Kessel</span>
+      <div style="margin-top:8px">${state}</div>
+      ${b.mixer_alarm ? `<p class="sub warnc" style="margin-top:8px"><b>Mischer reagiert nicht:</b> Vorlauf ${v(b.vorlauf_ist)} statt ${v(b.vorlauf_soll)} seit über 30 Minuten.</p>` : ""}
+      ${b.error ? `<p class="sub warnc" style="margin-top:8px"><b>Fehlermeldung:</b> ${esc(b.error)}</p>` : ""}
+      <div class="kv" style="margin-top:12px">
+        <div><div class="k">Kessel</div><div class="v ${b.burner ? "heat" : ""}">${v(b.kessel_ist)}</div><div class="sub">Soll ${v(b.kessel_soll)}${b.kessel_anforderung != null ? ` · Heizkreis will ${v(b.kessel_anforderung)}` : ""}</div></div>
+        <div><div class="k">Vorlauf Heizkreis</div><div class="v">${v(b.vorlauf_ist)}</div><div class="sub">Soll ${v(b.vorlauf_soll)}</div></div>
+        <div><div class="k">Warmwasser</div><div class="v">${v(b.ww_ist)}</div><div class="sub">Soll ${v(b.ww_soll)}</div></div>
+        <div><div class="k">Außen (am Kessel)</div><div class="v">${v(b.aussen)}</div>${b.raum_ist != null ? `<div class="sub">Bedienmodul im Wohnzimmer misst ${v(b.raum_ist)}</div>` : ""}</div>
+        ${b.feststoffkessel != null && b.feststoffkessel > -30 ? `<div><div class="k">Holzofen</div><div class="v">${v(b.feststoffkessel)}</div></div>` : ""}
+        <div><div class="k">Brenner heute</div><div class="v">${minutesText(t.burner_min)}</div><div class="sub">${b.brenner_starts_heute != null ? `${Math.round(b.brenner_starts_heute)} Starts · ` : ""}Heizkreis ${minutesText(t.heat_min)} · nur Speicher/Warmwasser ${minutesText(t.ww_min)}</div></div>
+        ${b.oel_heute != null ? `<div><div class="k">Öl heute (Brenner)</div><div class="v">${num(b.oel_heute)} l</div><div class="sub">aus der Brennerlaufzeit</div></div>` : ""}
+        ${b.mischer_fahrten_heute != null ? `<div><div class="k">Mischer heute</div><div class="v">${Math.round(b.mischer_fahrten_heute)} Fahrten</div><div class="sub">${b.mischer_laufzeit_heute != null ? `Motor ${minutesText(b.mischer_laufzeit_heute)} gelaufen` : ""}</div></div>` : ""}
+        ${b.circuit ? `<div><div class="k">Heizkreis läuft</div><div class="v">${b.circuit.start}–${b.circuit.end}</div><div class="sub">gelernt aus den letzten Tagen (Zeitprogramm Bedienmodul)</div></div>` : ""}
+      </div>
+      ${a ? `<p class="sub warnc" style="margin-top:12px">Die Räume wollen meist ab <b>${a.want} Uhr</b> warm werden, der Heizkreis startet aber erst um <b>${a.start} Uhr</b> (rund ${a.minutes} Minuten ohne Wärme). Stell die Heizzeit am Bedienmodul im Wohnzimmer auf etwa <b>${a.suggest} Uhr</b> vor – oder die Heizzeiten in SmartHeat später.</p>` : ""}
+      ${this.isAdmin ? `<div class="rows" style="margin-top:12px"><span class="lbl">Kesseldaten verwenden<small>Brennerzeiten, Außentemperatur, Holzofen und Meldungen aus dem CAN-Bus (olymp-can-mqtt). SmartHeat liest nur, es verstellt am Kessel nichts.</small></span><label class="switch"><input type="checkbox" data-act="gset" data-k="boiler_use" ${this.config.settings.boiler_use !== false ? "checked" : ""}><span></span></label></div>` : ""}
+    </div>`;
+  }
+
   _storageCard(sto) {
     const s = this.config.settings;
     const pct = (t) => Math.max(4, Math.min(100, ((t ?? 10) - 10) / 60 * 100));
@@ -1624,7 +1662,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         <div class="kv" style="flex:1;min-width:260px">
           <div><div class="k">Wärme im Speicher</div><div class="v">${sto.kwh != null ? num(sto.kwh) + " kWh" : "–"}</div><div class="sub">bei ${s.storage_volume} l${sto.type === "combi" ? " · Heizung und Warmwasser" : ""}</div></div>
           <div><div class="k">Gerade</div><div class="v ${sto.charging || sto.wood_on ? "heat" : ""}">${sto.wood_on ? "Holzofen heizt" : sto.charging ? (sto.wood_configured ? "Ölkessel lädt" : "Heizung lädt") : this.status.house.pv && this.status.house.pv.rod_on ? "Heizstab heizt" : "Ruhe"}</div><div class="sub">${sto.wood_on ? "" : sto.charging ? (sto.wood_configured ? "Temperatur steigt ohne Heizstab und Holzofen (geschätzt)" : "Ölkessel oder Holzofen – Temperatur steigt ohne Heizstab (geschätzt)") : ""}</div></div>
-          <div><div class="k">Heute geladen</div><div class="v">${minutesText(sto.boiler_min_today)}</div><div class="sub">${sto.wood_configured ? "vom Ölkessel" : "von der Heizung"} (geschätzt) · Heizstab ${minutesText(sto.rod_min_today)}${sto.wood_configured ? ` · Holzofen ${minutesText(sto.wood_min_today)}` : ""}</div></div>
+          <div><div class="k">Heute geladen</div><div class="v">${minutesText(sto.boiler_min_today)}</div><div class="sub">${sto.wood_configured ? "vom Ölkessel" : "von der Heizung"} (${sto.boiler_measured ? "Brennerlaufzeit" : "geschätzt"}) · Heizstab ${minutesText(sto.rod_min_today)}${sto.wood_configured ? ` · Holzofen ${minutesText(sto.wood_min_today)}` : ""}</div></div>
           ${sto.type === "dhw" && s.legionella_enabled ? `<div><div class="k">Legionellenschutz</div><div class="v ${sto.legionella_due ? "warnc" : "ok"}">${sto.legionella_due ? "fällig" : "erledigt"}</div><div class="sub">zuletzt ≥ ${s.legionella_temp} °C: ${last}</div></div>` : ""}
         </div>
       </div>
@@ -1644,7 +1682,9 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     this.charts.oil = { bars: oilBars, fmt: (v) => `${num(v)} l` }; this.charts.hdd = { bars: hddBars, fmt: (v) => `${num(v)} Gradtage` }; this.charts.pvb = { bars: pvBars, fmt: (v) => `${num(v)} kWh` };
     const sto = (this.status.house || {}).storage || {};
     if (sto.configured && !this.storageStats) this._loadStorageStats();
+    const boiler = (this.status.house || {}).boiler || {};
     return `<div class="stack">
+      ${boiler.found ? this._boilerCard(boiler) : ""}
       ${sto.configured ? this._storageCard(sto) : ""}
       ${e.configured ? `<div class="card"><span class="h2">Heizöl</span>
         <div class="kv" style="margin-top:12px">
@@ -1759,7 +1799,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           ${t ? `<button class="btn ghost" data-act="ntest" data-svc="${esc(svc)}">Test senden</button>` : ""}
           <label class="switch"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" ${t ? "checked" : ""}><span></span></label></div>
         ${who}
-        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
+        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) || (k.startsWith("boiler_") && t.events.includes("no_heat") && !(t.events_off || []).includes(k)) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
     };
     return `<div class="card"><span class="h2">Benachrichtigungen</span>
       <p class="hint">Wähle Gruppen oder einzelne Handys und welche Nachrichten sie bekommen. Wer in mehreren gewählten Gruppen ist, bekommt jede Nachricht trotzdem nur einmal. Nachrichten verschwinden vom Handy, sobald sich das Thema erledigt hat. Manche haben einen Knopf zum direkten Antworten, z. B. „Kein Fenster offen“, „Doch jemand da“, „Komme nicht heim“ oder „Heizsaison einschalten“.</p>
@@ -1928,7 +1968,9 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { presence_persons: list } }); this.toast("Gespeichert"); break; }
         case "ntarget": { const targets = clone(this.config.settings.notify_targets || []); const svc = el.dataset.svc;
           const idx = targets.findIndex((t) => t.service === svc);
-          if (el.dataset.ev) { if (idx >= 0) { const ev = new Set(targets[idx].events); el.checked ? ev.add(el.dataset.ev) : ev.delete(el.dataset.ev); targets[idx].events = [...ev]; } }
+          if (el.dataset.ev) { if (idx >= 0) { const ev = new Set(targets[idx].events); const off = new Set(targets[idx].events_off || []);
+            if (el.checked) { ev.add(el.dataset.ev); off.delete(el.dataset.ev); } else { ev.delete(el.dataset.ev); off.add(el.dataset.ev); }
+            targets[idx].events = [...ev]; targets[idx].events_off = [...off]; } }
           else if (el.checked && idx < 0) targets.push({ service: svc, name: "", events: ["window_long", "ventilation_recommended", "ventilation_done", "mould_risk", "battery_low", "offline", "push_failed"] });
           else if (!el.checked && idx >= 0) targets.splice(idx, 1);
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { notify_targets: targets } }); this.render(); this.toast("Gespeichert"); break; }

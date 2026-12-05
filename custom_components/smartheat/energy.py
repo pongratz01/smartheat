@@ -9,6 +9,7 @@ litres is a refill.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 KWH_PER_LITRE = 10.0      # heating oil EL, lower heating value ≈ 10 kWh/l
 HDD_BASE = 15.0           # heating degree days base temperature (°C)
@@ -67,3 +68,40 @@ def reach_days(level: float | None, days: dict, assumed_hdd_per_day: float | Non
     recent = [days[k].get("oil", 0.0) for k in sorted(days)[-14:]]
     per_day = sum(recent) / len(recent) if recent else 0
     return level / per_day if per_day > 0.5 else None
+
+
+# ---------------------------------------------------------------- burner oil vs. tank gauge
+OIL_CHECK_MIN_DAYS = 5
+OIL_CHECK_MIN_LITRES = 25.0
+OIL_CHECK_BAND = (0.75, 1.25)
+
+
+def oil_check(snaps: list[dict], lph: float) -> dict | None:
+    """Compare the tank gauge (Oilfox, one reading a day) with the oil from burner minutes.
+
+    snaps: readings since the last refill, oldest first: {"at": iso, "level": l,
+    "bmin": burner minutes so far, "off": minutes without boiler data so far}.
+    Uses the shortest window back from the newest reading with >= 5 days and >= 25 l.
+    """
+    if len(snaps) < 2 or lph <= 0:
+        return None
+    last = snaps[-1]
+    t1 = datetime.fromisoformat(last["at"])
+    for s in reversed(snaps[:-1]):
+        days = (t1 - datetime.fromisoformat(s["at"])).total_seconds() / 86400
+        fox = s["level"] - last["level"]
+        if days < OIL_CHECK_MIN_DAYS or fox < OIL_CHECK_MIN_LITRES:
+            continue
+        burner_h = (last["bmin"] - s["bmin"]) / 60
+        coverage = 1 - (last["off"] - s["off"]) / (days * 1440)
+        res = {"from": s["at"], "to": last["at"], "days": round(days, 1), "fox": round(fox, 1),
+               "burner_h": round(burner_h, 1), "coverage": round(coverage, 3)}
+        if coverage < 0.95 or burner_h <= 0:
+            return {**res, "state": "gaps"}
+        burner_l = burner_h * lph
+        factor = fox / burner_l
+        ok = OIL_CHECK_BAND[0] <= factor <= OIL_CHECK_BAND[1]
+        return {**res, "burner": round(burner_l, 1), "factor": round(factor, 3),
+                "state": "ok" if ok else "mismatch", "lph": round(lph * factor, 3) if ok else None}
+    return {"state": "learning", "days": round((t1 - datetime.fromisoformat(snaps[0]["at"])).total_seconds() / 86400, 1),
+            "fox": round(snaps[0]["level"] - last["level"], 1)}

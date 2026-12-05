@@ -432,3 +432,39 @@ def test_ac_measured_power_helpers():
     assert pick_kwh(0.3, 0, 0) == (0.3, "counter")           # no power sensor
     assert pick_kwh(0, 0.2, 20) == (0.2, "power")
     assert pick_kwh(0, 0, 5) == (0.0, "none")
+
+
+def test_oil_check_burner_vs_tank_gauge():
+    from custom_components.smartheat.energy import oil_check
+    snaps = [{"at": f"2026-12-{d:02d}T07:00:00+01:00", "level": 2000 - 9 * (d - 1), "bmin": 240 * (d - 1), "off": 0}
+             for d in range(1, 9)]                     # 9 l/day by the gauge, 4 h burner/day
+    assert oil_check(snaps[:3], 2.26)["state"] == "learning"          # < 5 days
+    chk = oil_check(snaps, 2.26)
+    # shortest window >= 5 days and >= 25 l: 5 days, 45 l vs 20 h * 2.26 = 45.2 l
+    assert chk["state"] == "ok" and chk["days"] == 5.0 and chk["fox"] == 45
+    assert abs(chk["factor"] - 0.996) < 0.01 and abs(chk["lph"] - 2.25) < 0.01
+    # gauge says 40 % more than the burner: not believed, warning
+    bad = [dict(s, level=2000 - 12.6 * i) for i, s in enumerate(snaps)]
+    chk = oil_check(bad, 2.26)
+    assert chk["state"] == "mismatch" and chk["lph"] is None and chk["factor"] > 1.25
+    # boiler data missing for half a day in the window: no verdict
+    gaps = [dict(s, off=s["off"] + (720 if i >= 6 else 0)) for i, s in enumerate(snaps)]
+    assert oil_check(gaps, 2.26)["state"] == "gaps"
+
+
+def test_circuit_plan_from_room_schedules():
+    from custom_components.smartheat.circuit import recommend
+    from custom_components.smartheat.schedule import day_values
+    days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    kitchen = {d: [{"start": "00:00", "temp": 17}, {"start": "05:00", "temp": 22}, {"start": "21:30", "temp": 18}] for d in days}
+    kitchen["sat"] = kitchen["sun"] = [{"start": "00:00", "temp": 17}, {"start": "07:00", "temp": 22}, {"start": "22:00", "temp": 18}]
+    wc = {d: [{"start": "00:00", "temp": 17}, {"start": "06:00", "temp": 21}, {"start": "08:00", "temp": 17},
+              {"start": "11:00", "temp": 21}, {"start": "12:00", "temp": 17}, {"start": "17:00", "temp": 21},
+              {"start": "22:40", "temp": 17}] for d in days}
+    cellar = {d: [{"start": "00:00", "temp": 10}] for d in days}
+    rooms = [{"name": "Küche", "days": [day_values(kitchen, None, i) for i in range(7)], "lead": 120},
+             {"name": "WC", "days": [day_values(wc, None, i) for i in range(7)], "lead": 30},
+             {"name": "Werkstatt", "days": [day_values(cellar, None, i) for i in range(7)], "lead": 0}]
+    plan = recommend(rooms)
+    assert plan["groups"][0] == {"days": "Mo–Fr", "periods": [{"start": "03:00", "end": "22:45", "first": "Küche", "last": "WC"}]}
+    assert plan["groups"][1]["days"] == "Sa–So" and plan["groups"][1]["periods"][0]["start"] == "05:00"

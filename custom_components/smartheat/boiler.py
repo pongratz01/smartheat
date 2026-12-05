@@ -10,8 +10,13 @@ from statistics import median
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+
+from .circuit import recommend
+from .engine import preheat_minutes
+from .schedule import day_values
 
 UID_PREFIX = "olymp_h220_"
 KEYS = {
@@ -36,6 +41,7 @@ class BoilerMonitor:
         self.manager = manager
         self.ents: dict[str, str] = {}
         self._found_at: datetime | None = None
+        self._plan: tuple | None = None
 
     @property
     def data(self) -> dict:
@@ -96,6 +102,7 @@ class BoilerMonitor:
             return
         d = self.data
         if not self.online():
+            d["offline_total"] = d.get("offline_total", 0) + 1     # for the oil check against the tank gauge
             d.setdefault("offline_since", now.isoformat())
             since = dt_util.parse_datetime(d["offline_since"])
             if since and now - since >= OFFLINE_AFTER and not d.get("offline_warned"):
@@ -107,6 +114,7 @@ class BoilerMonitor:
         burner, pump = self.on("brenner"), self.on("pumpe")
         mod = now.hour * 60 + now.minute
         if burner:
+            d["burner_total"] = d.get("burner_total", 0) + 1
             day["burner_min"] = day.get("burner_min", 0) + 1
             day["burner_heat_min" if pump else "burner_ww_min"] = day.get("burner_heat_min" if pump else "burner_ww_min", 0) + 1
         if pump:
@@ -169,9 +177,31 @@ class BoilerMonitor:
         return {"want": _hm(want), "start": _hm(start), "suggest": _hm(max(0, want - 30)),
                 "minutes": round(median(x.get("wait_min", 0) for x in waits))}
 
+    def circuit_plan(self) -> dict | None:
+        """Recommended time program for the heating circuit, from all room schedules."""
+        now = dt_util.now()
+        if self._plan and now - self._plan[0] < timedelta(minutes=5):
+            return self._plan[1]
+        rooms = []
+        s = self.manager.store.settings
+        for room in self.manager.rooms.values():
+            cfg = room.cfg
+            if not cfg.get("enabled", True) or cfg.get("mode") == "off" or not room.schedule:
+                continue
+            vals = [day_values(room.schedule, cfg.get("night_setback"), i) for i in range(7)]
+            low, high = min(min(v) for v in vals), max(max(v) for v in vals)
+            lead = 0
+            if s.get("preheat_enabled", True):
+                lead = round(preheat_minutes(low, high, room.heat_rate()[0], float(s["preheat_max_minutes"])) or 0)
+            area = ar.async_get(self.hass).async_get_area(room.area_id)
+            rooms.append({"name": area.name if area else room.area_id, "days": vals, "lead": lead})
+        plan = recommend(rooms) if rooms else None
+        self._plan = (now, plan)
+        return plan
+
     def status(self) -> dict:
         if not self.found:
-            return {"found": False}
+            return {"found": False, "plan": self.circuit_plan()}
         today = self.manager.energy.data.get("days", {}).get(dt_util.now().date().isoformat(), {})
         vals = {k: self.num(k) for k in ("aussen", "kessel_ist", "kessel_soll", "kessel_anforderung", "ww_ist",
                                          "ww_soll", "vorlauf_ist", "vorlauf_soll", "feststoffkessel", "raum_ist",
@@ -189,4 +219,5 @@ class BoilerMonitor:
                       "ww_min": today.get("burner_ww_min", 0), "pump_min": today.get("pump_min", 0)},
             "circuit": {"start": hours[0], "end": hours[1]} if hours else None,
             "advice": self.advice(),
+            "plan": self.circuit_plan(),
         }

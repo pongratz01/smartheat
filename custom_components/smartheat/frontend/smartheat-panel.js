@@ -1609,6 +1609,18 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     if (this.st.view === "energy") this.render();
   }
 
+  _oilCheck(e) {
+    const c = e.check || {};
+    const d = (x) => new Date(x).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+    let txt;
+    if (!e.check) txt = "Abgleich mit dem Oilfox startet mit der nächsten Messung (einmal am Tag).";
+    else if (c.state === "learning") txt = `Abgleich mit dem Oilfox: Sammle noch Daten (${num(c.days)} von mindestens 5 Tagen, ${num(c.fox)} von 25 l) – bis dahin gilt die Düse mit ${num(e.burner_lph_set)} l/h.`;
+    else if (c.state === "gaps") txt = `Abgleich mit dem Oilfox: In den letzten ${num(c.days)} Tagen fehlen Kesseldaten (${Math.round((1 - c.coverage) * 100)} % der Zeit) – kein Urteil möglich.`;
+    else if (c.state === "ok") txt = `<span class="ok">✓ Passt zum Oilfox:</span> ${d(c.from)}–${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet daher mit ${num(e.burner_lph)} l je Brennerstunde.`;
+    else txt = `<span class="warnc"><b>Passt nicht zum Oilfox:</b></span> ${d(c.from)}–${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner nur ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet weiter mit ${num(e.burner_lph_set)} l/h – bitte Ölmenge je Brennerstunde (Kessel-Karte) oder den Oilfox prüfen.`;
+    return `<p class="sub" style="margin-top:12px">${txt}</p>`;
+  }
+
   _boilerCard(b) {
     const t = b.today || {};
     const v = (x) => (x != null ? deg(x) : "–");
@@ -1631,6 +1643,11 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         ${b.circuit ? `<div><div class="k">Heizkreis läuft</div><div class="v">${b.circuit.start}–${b.circuit.end}</div><div class="sub">gelernt aus den letzten Tagen (Zeitprogramm Bedienmodul)</div></div>` : ""}
       </div>
       ${a ? `<p class="sub warnc" style="margin-top:12px">Die Räume wollen meist ab <b>${a.want} Uhr</b> warm werden, der Heizkreis startet aber erst um <b>${a.start} Uhr</b> (rund ${a.minutes} Minuten ohne Wärme). Stell die Heizzeit am Bedienmodul im Wohnzimmer auf etwa <b>${a.suggest} Uhr</b> vor – oder die Heizzeiten in SmartHeat später.</p>` : ""}
+      ${b.plan && b.plan.groups.some((g) => g.periods.length) ? `<div style="margin-top:14px"><b>Empfohlene Heizzeiten für das Bedienmodul</b>
+        <p class="sub" style="margin:4px 0 8px">Abgeleitet aus den Heizzeiten deiner Räume in SmartHeat, inklusive Vorheizen und Nachtabsenkung. Kürzere Pausen als 1,5 Stunden sind zusammengefasst, höchstens 3 Zeiten pro Tag.</p>
+        <table class="data"><tr><th>Tage</th><th>Heizkreis an</th><th>Grund</th></tr>${b.plan.groups.map((g) => `<tr><td>${g.days}</td><td>${g.periods.length ? g.periods.map((p) => `${p.start}–${p.end}`).join(", ") : "aus"}</td><td class="sub">${g.periods.map((p) => p.first === p.last ? esc(p.first) : `ab ${esc(p.first)}, bis ${esc(p.last)}`).join(" · ")}</td></tr>`).join("")}</table>
+        ${b.circuit ? `<p class="sub" style="margin-top:6px">Derzeit läuft der Heizkreis laut Kessel meist ${b.circuit.start}–${b.circuit.end} Uhr.</p>` : ""}</div>` : ""}
+      ${this.isAdmin ? `<div class="rows" style="margin-top:12px"><span class="lbl">Ölmenge je Brennerstunde<small>Düse 0,50 gph bei 10 bar ≈ 2,26 l/h. Passt die Rechnung über mindestens 5 Tage zum Oilfox (±25 %), stimmt SmartHeat den Wert selbst darauf ab.</small></span><span><input type="number" min="0.5" max="10" step="0.01" data-act="gset" data-k="burner_lph" value="${this.config.settings.burner_lph ?? 2.26}"> l/h</span></div>` : ""}
       ${this.isAdmin ? `<div class="rows" style="margin-top:12px"><span class="lbl">Kesseldaten verwenden<small>Brennerzeiten, Außentemperatur, Holzofen und Meldungen aus dem CAN-Bus (olymp-can-mqtt). SmartHeat liest nur, es verstellt am Kessel nichts.</small></span><label class="switch"><input type="checkbox" data-act="gset" data-k="boiler_use" ${this.config.settings.boiler_use !== false ? "checked" : ""}><span></span></label></div>` : ""}
     </div>`;
   }
@@ -1688,14 +1705,15 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       ${sto.configured ? this._storageCard(sto) : ""}
       ${e.configured ? `<div class="card"><span class="h2">Heizöl</span>
         <div class="kv" style="margin-top:12px">
-          <div><div class="k">Im Tank</div><div class="v">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</div></div>
+          <div><div class="k">Im Tank</div><div class="v">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</div>${e.level_now != null && e.level_gauge != null ? `<div class="sub">Oilfox zuletzt ${Math.round(e.level_gauge).toLocaleString("de-DE")} l, seither laut Brenner verbraucht</div>` : ""}</div>
           <div><div class="k">Reicht bei diesem Wetter</div><div class="v">${e.reach_days ? `~${e.reach_days} Tage` : "wird gelernt"}</div>${e.reach_date ? `<div class="sub">bis ca. ${new Date(e.reach_date).toLocaleDateString("de-DE", { day: "numeric", month: "long" })}</div>` : ""}</div>
-          <div><div class="k">Heute</div><div class="v">${num(e.today)} l</div></div>
+          <div><div class="k">Heute</div><div class="v">${num(e.today)} l</div>${e.source === "burner" ? `<div class="sub">aus der Brennerlaufzeit (${num(e.burner_lph)} l/h)</div>` : ""}</div>
           <div><div class="k">Dieser Monat</div><div class="v">${num(e.month)} l</div><div class="sub">${euro(e.month_cost)}</div></div>
           <div><div class="k">Heizsaison (ab Juli)</div><div class="v">${Math.round(e.season || 0).toLocaleString("de-DE")} l</div><div class="sub">${euro(e.season_cost)} · ${Math.round(e.season_kwh || 0).toLocaleString("de-DE")} kWh</div></div>
           <div><div class="k">Verbrauch je Gradtag</div><div class="v">${e.litres_per_hdd != null ? num(e.litres_per_hdd) + " l" : "–"}</div><div class="sub">wetterbereinigt – je kleiner, desto sparsamer</div></div>
           ${e.forecast_litres != null ? `<div><div class="k">Nächste ${e.forecast_days} Tage</div><div class="v">≈ ${num(e.forecast_litres)} l</div><div class="sub">${euro(e.forecast_cost)} · laut Wettervorhersage</div></div>` : ""}
         </div>
+        ${e.source === "burner" ? this._oilCheck(e) : ""}
         ${this._outlookStrip()}
         ${e.refills && e.refills.length ? `<p class="hint" style="margin-top:12px">Letzte Befüllungen: ${e.refills.map((r) => `${new Date(r.date).toLocaleDateString("de-DE")} (${r.litres.toLocaleString("de-DE")} l)`).join(", ")}</p>` : ""}</div>
       <div class="card"><span class="h2">Ölverbrauch pro Tag</span><p class="sub">Letzte 30 Tage. Oilfox misst nur wenige Male am Tag – einzelne Tage können daher schwanken.</p>${barChart("oil", oilBars, { unit: " l", emptyText: "Noch keine Verbrauchsdaten – kommt mit den nächsten Messungen." })}</div>
@@ -1799,7 +1817,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           ${t ? `<button class="btn ghost" data-act="ntest" data-svc="${esc(svc)}">Test senden</button>` : ""}
           <label class="switch"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" ${t ? "checked" : ""}><span></span></label></div>
         ${who}
-        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) || (k.startsWith("boiler_") && t.events.includes("no_heat") && !(t.events_off || []).includes(k)) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
+        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) || (({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low" })[k] && t.events.includes(({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low" })[k]) && !(t.events_off || []).includes(k)) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
     };
     return `<div class="card"><span class="h2">Benachrichtigungen</span>
       <p class="hint">Wähle Gruppen oder einzelne Handys und welche Nachrichten sie bekommen. Wer in mehreren gewählten Gruppen ist, bekommt jede Nachricht trotzdem nur einmal. Nachrichten verschwinden vom Handy, sobald sich das Thema erledigt hat. Manche haben einen Knopf zum direkten Antworten, z. B. „Kein Fenster offen“, „Doch jemand da“, „Komme nicht heim“ oder „Heizsaison einschalten“.</p>

@@ -1,5 +1,12 @@
 # SmartHeat – Änderungen
 
+## 0.19.0
+
+- Öl aus der Brennerlaufzeit: Mit angebundenem Kessel rechnet SmartHeat den Ölverbrauch minutengenau aus der Brennerzeit (Düse 0,50 gph ≈ 2,26 l/h, einstellbar). Tagesverbrauch, Monat, Verbrauch je Gradtag und Prognose werden damit gleichmäßig statt in Tagessprüngen.
+- Gegencheck mit dem Oilfox: Bei jeder Oilfox-Messung (einmal täglich) merkt sich SmartHeat die Brennerzeit. Über mindestens 5 Tage und 25 l vergleicht es Oilfox-Verbrauch und Brennerrechnung. Bei Übereinstimmung (±25 %) stimmt es die Liter je Brennerstunde darauf ab. Sonst bleibt der eingetragene Wert, es kommt die Meldung „Ölrechnung passt nicht zum Tankstand“ und die Öl-Karte zeigt den Unterschied. Fehlen Kesseldaten im Zeitraum, gibt es kein Urteil.
+- Tankstand zwischen zwei Oilfox-Messungen: letzte Messung minus Brenneröl seither, damit auch „Reicht noch“ genauer.
+- Empfohlene Heizzeiten für das Bedienmodul (Kessel-Karte): aus allen Raum-Heizzeiten in SmartHeat inklusive Vorheizen und Nachtabsenkung, je Wochentag. Pausen unter 1,5 Stunden werden zusammengefasst, höchstens 3 Zeiten pro Tag. Mit Angabe, welcher Raum Beginn und Ende bestimmt, und Vergleich mit der tatsächlichen Laufzeit des Heizkreises.
+
 ## 0.18.0
 
 - Kessel eingebunden (Olymp H220 über CAN-Bus, Dienst olymp-can-mqtt). SmartHeat findet die Entitäten selbst und liest nur, am Kessel wird nichts verstellt.

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .energy import KWH_PER_LITRE, hdd_minute, litres_per_hdd, process_level, reach_days
+from .energy import KWH_PER_LITRE, hdd_minute, litres_per_hdd, oil_check, process_level, reach_days
 from .pv import Consumer, SurplusState, step
 from .storage import ChargeDetector, legionella_due, mean_temp, stored_kwh
 
@@ -64,16 +64,27 @@ class EnergyTracker:
         day = self._day(now)
         day["hdd"] += hdd_minute(self.manager.outdoor_temp, float(s["hdd_base"]))
         level = self.level()
+        boiler = self.manager.boiler
+        burner_oil = boiler.found          # oil from burner minutes; the tank gauge only checks it
         if level is not None:
             upd = process_level(self.data.setdefault("ledger", {}), level, float(s["oil_refill_threshold"]))
             if upd.consumed:
-                day["oil"] += upd.consumed
-                self.data["oil_total"] = self.data.get("oil_total", 0.0) + upd.consumed
+                if burner_oil:
+                    day["oil_fox"] = day.get("oil_fox", 0.0) + upd.consumed
+                else:
+                    day["oil"] += upd.consumed
+                    self.data["oil_total"] = self.data.get("oil_total", 0.0) + upd.consumed
+            if burner_oil:
+                self._snapshot(now, level, bool(upd.refill))
             if upd.refill:
                 self.data.setdefault("refills", []).append({"date": now.date().isoformat(), "litres": round(upd.refill)})
                 self.data["refills"] = self.data["refills"][-20:]
                 self.manager.async_fire_event("oil_refill", None, litres=round(upd.refill))
             self.data["level"] = level
+        if burner_oil and boiler.online() and boiler.on("brenner"):
+            litres = self.burner_lph() / 60
+            day["oil"] += litres
+            self.data["oil_total"] = self.data.get("oil_total", 0.0) + litres
         # heating rod energy
         if s.get("rod_entity"):
             watts = _power_w(self.hass, s.get("rod_power_entity"))
@@ -92,6 +103,42 @@ class EnergyTracker:
         self.manager.storage.tick(now, rod_on, day)
         self._check_warning(now)
 
+    # ---- burner oil checked against the tank gauge (Oilfox: one reading a day)
+    def _snapshot(self, now: datetime, level: float, refill: bool) -> None:
+        b = self.manager.boiler.data
+        snaps = self.data.setdefault("oil_snaps", [])
+        if refill:
+            snaps.clear()
+        if snaps and abs(snaps[-1]["level"] - level) < 0.5:
+            return                                  # same reading
+        snaps.append({"at": now.isoformat(), "level": level,
+                      "bmin": b.get("burner_total", 0), "off": b.get("offline_total", 0)})
+        del snaps[:-90]
+        chk = oil_check(snaps, float(self.manager.store.settings["burner_lph"]))
+        self.data["oil_check"] = chk
+        if chk and chk.get("state") == "mismatch":
+            if not self.data.get("oil_mismatch_warned"):
+                self.data["oil_mismatch_warned"] = now.isoformat()
+                self.manager.async_fire_event("oil_mismatch", None, fox=chk["fox"], burner=chk["burner"],
+                                              days=chk["days"], percent=round((chk["factor"] - 1) * 100))
+        elif chk and chk.get("state") == "ok":
+            self.data.pop("oil_mismatch_warned", None)
+
+    def burner_lph(self) -> float:
+        """Litres per burner hour: the nozzle value, fine-tuned by the tank gauge when plausible."""
+        chk = self.data.get("oil_check") or {}
+        if chk.get("state") == "ok" and chk.get("lph"):
+            return float(chk["lph"])
+        return float(self.manager.store.settings["burner_lph"])
+
+    def estimated_level(self) -> float | None:
+        """Tank now = last gauge reading minus burner oil since then."""
+        snaps = self.data.get("oil_snaps") or []
+        if not snaps or not self.manager.boiler.found:
+            return None
+        used = (self.manager.boiler.data.get("burner_total", 0) - snaps[-1]["bmin"]) / 60 * self.burner_lph()
+        return round(snaps[-1]["level"] - used, 1)
+
     def _check_warning(self, now: datetime) -> None:
         s = self.manager.store.settings
         st = self.status()
@@ -109,6 +156,8 @@ class EnergyTracker:
         s = self.manager.store.settings
         days = self.data.get("days", {})
         level = self.data.get("level") if s.get("oil_entities") else None
+        if level is not None and (est := self.estimated_level()) is not None:
+            level = est                             # between two gauge readings: minus burner oil
         price = float(s["oil_price"])
         today = dt_util.now().date()
         month_keys = [k for k in days if k.startswith(today.strftime("%Y-%m"))]
@@ -138,6 +187,13 @@ class EnergyTracker:
             "pv_kwh_month": round(sum(days[k].get("pv_wh", 0.0) for k in month_keys) / 1000, 1),
             "pv_saved_litres_month": round(sum(days[k].get("pv_wh", 0.0) for k in month_keys) / 1000 / KWH_PER_LITRE / 0.85, 1),
             "refills": self.data.get("refills", [])[-5:],
+            "source": "burner" if self.manager.boiler.found else "gauge",
+            "burner_lph": round(self.burner_lph(), 3),
+            "burner_lph_set": float(s["burner_lph"]),
+            "level_now": self.estimated_level(),
+            "level_gauge": self.data.get("level") if s.get("oil_entities") else None,
+            "check": self.data.get("oil_check"),
+            "today_fox": round(days.get(today.isoformat(), {}).get("oil_fox", 0.0), 1),
             "days": [{"date": k, **{kk: round(v, 2) for kk, v in days[k].items()}} for k in sorted(days)[-60:]],
             "oil_total": round(self.data.get("oil_total", 0.0), 1),
             "pv_kwh_total": round(self.data.get("pv_wh_total", 0.0) / 1000, 2),

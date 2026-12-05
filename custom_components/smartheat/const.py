@@ -179,6 +179,7 @@ DEFAULT_SETTINGS = {
     "window_long_minutes": 20,
     "battery_low": 15,
     "boiler_use": True,            # use the Olymp boiler (CAN bus via olymp-can-mqtt) when found
+    "burner_lph": 2.26,            # l/h of the burner nozzle (Danfoss 0,50 gph at 10 bar); fine-tuned by the tank gauge
 }
 
 DEFAULT_HEAT_RATE = 1.5  # °C per hour until SmartHeat has learned the room

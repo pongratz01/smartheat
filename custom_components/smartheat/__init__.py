@@ -1002,6 +1002,8 @@ class SmartHeatManager:
             return not self.exercise_active()
         if kind == "oil_low":
             return self.energy.data.get("warned") is None
+        if kind == "oil_mismatch":
+            return (self.energy.data.get("oil_check") or {}).get("state") != "mismatch"
         if kind == "boiler_mixer":
             return not self.boiler.on("mischer_alarm")
         if kind == "boiler_offline":

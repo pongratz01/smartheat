@@ -1669,6 +1669,19 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     await tick(3)
     assert [e["type"] for e in events].count("boiler_mixer") == 1
     assert [e for e in events if e["type"] == "boiler_error"][0]["text"] == "BM8: 0x5945"
+    # oil: from burner minutes (2.26 l/h); the Oilfox reading only checks it
+    hass.states.async_set("sensor.oilfox", "2000", {"unit_of_measurement": "L"})
+    await mgr.async_save_settings({"oil_entities": ["sensor.oilfox"]})
+    day = mgr.energy.data["days"][dt_util.now().date().isoformat()]
+    oil0 = day["oil"]
+    await tick(60)
+    assert abs(day["oil"] - oil0 - 2.26) < 0.05
+    hass.states.async_set("sensor.oilfox", "1991", {"unit_of_measurement": "L"})     # next morning's reading
+    await tick()
+    assert day.get("oil_fox") == 9 and abs(day["oil"] - oil0 - 2.26) < 0.1        # gauge does not count twice
+    e = mgr.energy.status()
+    assert e["source"] == "burner" and e["check"]["state"] == "learning" and e["burner_lph"] == 2.26
+    assert e["level"] is not None and e["level"] <= 1991
     # bus service silent for 30 min
     hass.states.async_set(ents["brenner"], "unavailable")
     await tick(31)
@@ -1682,8 +1695,9 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
         days[(base - timedelta(days=i)).isoformat()] = {"oil": 0.0, "hdd": 0.0, "rod_wh": 0.0, "pv_wh": 0.0, "ac_pv_min": 0,
                                                         "pump_first": 360, "pump_last": 1319, "wait_first": 300, "wait_min": 60}
     st = mgr.house_status()["boiler"]
+    assert st["plan"]["groups"] == [{"days": "Mo–So", "periods": [{"start": "00:00", "end": "24:00", "first": area.name, "last": area.name}]}]
     assert st["circuit"] == {"start": "06:00", "end": "22:00"}
     assert st["advice"] == {"want": "05:00", "start": "06:00", "suggest": "04:30", "minutes": 60}
     # switched off: SmartHeat ignores the boiler
     await mgr.async_save_settings({"boiler_use": False})
-    assert mgr.house_status()["boiler"] == {"found": False}
+    assert mgr.house_status()["boiler"]["found"] is False

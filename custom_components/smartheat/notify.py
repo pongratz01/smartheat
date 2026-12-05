@@ -45,6 +45,7 @@ EVENT_KINDS = {
     "boiler_error": timedelta(hours=12),
     "boiler_mixer": timedelta(hours=12),
     "boiler_offline": timedelta(hours=12),
+    "oil_mismatch": timedelta(days=7),
 }
 EVENT_LABELS = {
     "window_long": "Fenster zu lange offen",
@@ -70,12 +71,13 @@ EVENT_LABELS = {
     "boiler_error": "Kessel meldet einen Fehler",
     "boiler_mixer": "Heizkreis-Mischer reagiert nicht",
     "boiler_offline": "Keine Daten vom Kessel",
+    "oil_mismatch": "Ölrechnung passt nicht zum Tankstand",
 }
 # Added later: delivered where "no_heat" (heating problems) is on, unless switched off explicitly
-NEW_KINDS = {"boiler_error", "boiler_mixer", "boiler_offline"}
+NEW_KINDS = {"boiler_error": "no_heat", "boiler_mixer": "no_heat", "boiler_offline": "no_heat", "oil_mismatch": "oil_low"}
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
 # Delivered to everybody, also when away (they concern the absent people themselves)
-ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill"}
+ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill", "oil_mismatch"}
 # Pointless later – only for people at home right now
 NO_QUEUE = {"valve_exercise"}
 # Everything else goes to people at home; others get it on arrival if still unresolved.
@@ -145,6 +147,12 @@ class Notifier:
             return "Heizkreis-Mischer reagiert nicht", (
                 f"Der Vorlauf ist seit 30 Minuten deutlich zu heiß{vals}. Mischermotor prüfen – "
                 "am 04.12. half es, die Heizung kurz stromlos zu machen.")
+        if kind == "oil_mismatch":
+            more = "mehr" if data.get("percent", 0) > 0 else "weniger"
+            return "Ölrechnung passt nicht zum Tankstand", (
+                f"Laut Oilfox wurden in {_fmt(data.get('days', 0))} Tagen {_fmt(data.get('fox', 0))} l verbraucht, "
+                f"laut Brennerlaufzeit {_fmt(data.get('burner', 0))} l – {abs(data.get('percent', 0))} % {more}. "
+                "Ölmenge je Brennerstunde (Düse, Pumpendruck) in SmartHeat prüfen – oder hängt der Oilfox schief?")
         if kind == "boiler_offline":
             return "Keine Daten vom Kessel", (
                 f"Seit {data.get('minutes')} Minuten kommen keine Werte vom Kessel (CAN-Bus/Raspberry Pi). "
@@ -257,7 +265,7 @@ class Notifier:
         out: dict[str, list[str]] = {}
         for t in self.settings.get("notify_targets", []):
             events = t.get("events", DEFAULT_EVENTS)
-            if kind not in events and not (kind in NEW_KINDS and "no_heat" in events
+            if kind not in events and not (kind in NEW_KINDS and NEW_KINDS[kind] in events
                                            and kind not in t.get("events_off", [])):
                 continue
             svc = t["service"].removeprefix("notify.")

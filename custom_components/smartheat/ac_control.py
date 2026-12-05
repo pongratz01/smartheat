@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 from .ac import (HEAT_MODES, UnitInputs, counter_delta, decide_unit, heat_cost_ac, heat_cost_oil,
                  learn_power, pick_kwh)
 from .house_energy import _float
+from .schedule import DAYS, fmt_hm, parse_hm
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,6 +105,36 @@ class AcController:
         start, end = 22.0, 6.0
         return not (h >= start or h < end)
 
+    def heat_window(self, day) -> tuple[int, int] | None:
+        """(from, until) in minutes for a date – free days (holidays) use their profile day."""
+        idx = self.manager.day_remap.get(day, day.weekday())
+        w = (self.settings.get("ac_heat_times") or {}).get(DAYS[idx]) or {}
+        try:
+            return parse_hm(w["from"]), parse_hm(w["until"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def heat_allowed_now(self, now: datetime) -> bool:
+        """Heating with the AC only in the day window of the weekday – not while asleep."""
+        m = now.hour * 60 + now.minute
+        today = self.heat_window(now.date())
+        if today is None or today[0] == today[1]:
+            return True
+        start, end = today
+        if start <= m and (m < end or end < start):
+            return True                                  # until after midnight counts from the evening
+        yday = self.heat_window(now.date() - timedelta(days=1))
+        return bool(yday and yday[1] < yday[0] and m < yday[1])
+
+    def heat_from_next(self, now: datetime) -> str | None:
+        """Start of today's window, or tomorrow's when today's is over (for the panel)."""
+        m = now.hour * 60 + now.minute
+        w = self.heat_window(now.date())
+        if w and m < w[0]:
+            return fmt_hm(w[0])
+        w = self.heat_window(now.date() + timedelta(days=1))
+        return fmt_hm(w[0]) if w else None
+
     def inputs(self, unit: dict, now: datetime) -> UnitInputs:
         s = self.settings
         avg_cur, avg_target, window = self._room_values(unit)
@@ -127,6 +158,7 @@ class AcController:
             min_outdoor_heat=float(s["ac_min_outdoor"]),
             running=(self.rt.get(uid) or {}).get("running"),
             pv_boost=float(s["pv_ac_boost"]),
+            heat_allowed_now=self.heat_allowed_now(now),
         )
 
     def pv_allowed(self, unit: dict) -> bool:
@@ -172,7 +204,7 @@ class AcController:
         if st is None or st.state != "off":
             return False
         i = self.inputs(unit, dt_util.now())
-        if (not i.heating_season or i.window_open or not i.someone_home or not i.cheaper
+        if (not i.heating_season or not i.heat_allowed_now or i.window_open or not i.someone_home or not i.cheaper
                 or unit["heat_mode"] != "cheaper" or i.avg_cur is None or i.avg_target is None
                 or (i.outdoor is not None and i.outdoor < i.min_outdoor_heat)):
             return False
@@ -416,14 +448,16 @@ class AcController:
             self.decisions[uid] = {"reason": None, "mode": None, "target": None}
             if rt.get("running"):
                 # keep it running for the minimum time – on/off every few minutes wears it out
-                if not inputs.window_open and started and now - started < min_run:
+                quiet = inputs.heating_season and not inputs.heat_allowed_now and rt["running"].startswith("heat")
+                if not inputs.window_open and not quiet and started and now - started < min_run:
                     self.decisions[uid] = {"reason": rt["running"].split(":")[1], "mode": rt["running"].split(":")[0],
                                            "target": rt.get("target"), "finishing": True}
                     return
                 await self._silence(unit)
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": "off"})
                 self._cmd(uid, now)
-                self.rt[f"{uid}_stopped_reason"] = rt["running"].split(":")[1] if ":" in rt["running"] else None
+                self.rt[f"{uid}_stopped_reason"] = ("quiet" if quiet else
+                                                    rt["running"].split(":")[1] if ":" in rt["running"] else None)
                 rt.clear()
                 self.rt[f"{uid}_stopped"] = now.isoformat()
                 self.manager.store.async_delay_save_runtime()
@@ -519,6 +553,8 @@ class AcController:
                           "reason": d.get("reason"), "mode": d.get("mode"), "target": d.get("target"),
                           "error": d.get("error"), "hands_off": (self.rt.get(u["id"]) or {}).get("hands_off"),
                           "waiting": d.get("waiting"), "finishing": d.get("finishing"),
+                          "quiet": not self.manager.out_of_season() and not self.heat_allowed_now(now),
+                          "heat_from": self.heat_from_next(now),
                           "ac_current": st.attributes.get("current_temperature") if st else None,
                           "setpoint": (self.rt.get(u["id"]) or {}).get("temp"),
                           "beep_entity": self._beep_entity(u),

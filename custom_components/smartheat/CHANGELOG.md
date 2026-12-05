@@ -1,5 +1,14 @@
 # SmartHeat – Änderungen
 
+## 0.20.0
+
+- Klimaanlagen heizen nur noch zu eigenen Heizzeiten je Wochentag. Standard ist 07:30–21:00 an allen Tagen, Samstag und Sonntag lassen sich anders einstellen. Ein Ende nach Mitternacht ist möglich (z. B. Samstag bis 00:30).
+- Am Ende der Heizzeit schaltet SmartHeat die Klimaanlage sofort aus, auch vor Ablauf der Mindestlaufzeit. Die Heizkörper übernehmen.
+- Nachts startet die Klimaanlage nicht, auch nicht „günstiger als Öl“ oder zum Mithelfen.
+- Ferien- und Feiertage verwenden die Zeiten ihres Profiltags (z. B. Samstag).
+- Bei der Anlage steht „Nachtruhe – heizt frühestens ab … Uhr wieder“.
+- Kühlen im Sommer ist davon nicht betroffen (eigene Einstellung „Nachts kühlen“).
+
 ## 0.19.0
 
 - Öl aus der Brennerlaufzeit: Mit angebundenem Kessel rechnet SmartHeat den Ölverbrauch minutengenau aus der Brennerzeit (Düse 0,50 gph ≈ 2,26 l/h, einstellbar). Tagesverbrauch, Monat, Verbrauch je Gradtag und Prognose werden damit gleichmäßig statt in Tagessprüngen.

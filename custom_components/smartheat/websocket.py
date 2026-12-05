@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -201,6 +201,20 @@ async def ws_save_settings(hass, connection, msg):
         ]
     if clean.get("free_day_profile", "sun") not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
         clean.pop("free_day_profile")
+    if "ac_heat_times" in clean:
+        times = {}
+        for day, default in DEFAULT_SETTINGS["ac_heat_times"].items():
+            w = clean["ac_heat_times"].get(day) if isinstance(clean["ac_heat_times"], dict) else None
+            out = {}
+            for k in ("from", "until"):
+                try:
+                    h, m = (int(x) for x in str((w or {}).get(k, default[k])).split(":"))
+                    assert 0 <= h < 24 and 0 <= m < 60
+                    out[k] = f"{h:02d}:{m:02d}"
+                except (ValueError, AssertionError):
+                    out[k] = default[k]
+            times[day] = out
+        clean["ac_heat_times"] = times
     if "valve_exercise_time" in clean:
         try:
             h, m = (int(x) for x in clean["valve_exercise_time"].split(":"))

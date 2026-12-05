@@ -561,7 +561,7 @@ class SmartHeatPanel extends HTMLElement {
         foreign: "läuft, aber nicht von SmartHeat gestartet – bleibt unangetastet" }[x.reason];
       const parts = [];
       if (x.avg != null) parts.push(`Räume im Schnitt ${deg(x.avg)}${x.avg_target != null ? `, Ziel ${deg(x.avg_target)}` : ""}`);
-      parts.push(what ? `<b>${what}</b>` : x.waiting ? "kurze Pause nach dem letzten Lauf" : "aus – gerade nicht nötig");
+      parts.push(what ? `<b>${what}</b>` : x.quiet ? `Nachtruhe – heizt frühestens ab ${x.heat_from || "morgen früh"} Uhr wieder` : x.waiting ? "kurze Pause nach dem letzten Lauf" : "aus – gerade nicht nötig");
       if (x.finishing) parts.push("läuft noch bis zur Mindestlaufzeit");
       if (x.setpoint != null && ["pv", "cheaper", "support", "cool", "cool_pv"].includes(x.reason)) parts.push(`an der Anlage ${deg(x.setpoint)} eingestellt${x.ac_current != null ? ` (ihr eigener Fühler misst ${deg(x.ac_current)})` : ""}`);
       if (x.window) parts.push("Fenster offen");
@@ -612,6 +612,10 @@ class SmartHeatPanel extends HTMLElement {
         ${n("ac_support_minutes", "… und das so lange", "", "Minuten", 'min="0" max="180" step="5"')}
         ${n("ac_min_run", "Mindestlaufzeit", "Einmal eingeschaltet, läuft die Anlage so lange (außer bei offenem Fenster)", "Minuten", 'min="10" max="120" step="5"')}
         ${n("ac_min_pause", "Mindestpause", "Danach frühestens wieder einschalten", "Minuten", 'min="5" max="120" step="5"')}
+        <span class="lbl">Heizzeiten der Klimaanlage<small>Außerhalb dieser Zeiten (Schlafen) heizt die Klimaanlage nicht – am Ende schaltet SmartHeat sie aus, dann übernehmen die Heizkörper. Ferien- und Feiertage nutzen die Zeiten ihres Profiltags. Kühlen im Sommer ist davon nicht betroffen.</small></span>
+        <span class="checks" style="margin:0;display:grid;grid-template-columns:auto auto;gap:6px 12px;align-items:center">${["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((d, i) => { const w = (s.ac_heat_times || {})[d] || { from: "07:30", until: "21:00" };
+          return `<span>${["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"][i]}</span><span><input type="time" data-act="acht" data-day="${d}" data-k="from" value="${w.from}"> – <input type="time" data-act="acht" data-day="${d}" data-k="until" value="${w.until}"></span>`; }).join("")}
+          <span></span><span><button class="pill" data-act="achtcopy">Montag für Mo–Fr übernehmen</button></span></span>
         ${n("ac_min_outdoor", "Nicht heizen unter", "Darunter arbeitet die Klimaanlage kaum noch wirtschaftlich", "°C draußen", 'step="1" min="-25" max="10"')}
         ${n("power_price", "Strompreis", "", "€/kWh", 'step="0.01" min="0" max="2"')}
         <span class="lbl">Strompreis aus Sensor<small>Optional, z. B. bei dynamischem Tarif</small></span><select data-act="gset" data-k="power_price_entity"><option value="">keiner</option>${Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.")).sort().map((e) => `<option value="${esc(e)}" ${s.power_price_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
@@ -2005,6 +2009,12 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "delroom": if (!confirm("Diesen Raum wirklich aus SmartHeat entfernen?")) break;
           await this.ws("smartheat/room/delete", { area_id: this.st.room }); delete this.config.rooms[this.st.room]; delete this.status.rooms[this.st.room];
           this.dirty = false; this.go("home"); break;
+        case "acht": case "achtcopy": { const t = JSON.parse(JSON.stringify(this.config.settings.ac_heat_times || {}));
+          if (el.dataset.act === "acht") { if (!el.value) break; t[el.dataset.day] = { ...(t[el.dataset.day] || { from: "07:30", until: "21:00" }), [el.dataset.k]: el.value }; }
+          else for (const d of ["tue", "wed", "thu", "fri"]) t[d] = { ...(t.mon || { from: "07:30", until: "21:00" }) };
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { ac_heat_times: t } });
+          if (el.dataset.act === "achtcopy") this.render();
+          this.toast("Gespeichert"); break; }
         case "gset": { const k = el.dataset.k; const v = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
           if ((k === "notify_quiet_start" || k === "notify_quiet_end") && !el.value) { /* allowed: empty = no quiet time */ }
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { [k]: v } });

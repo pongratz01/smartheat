@@ -1346,6 +1346,20 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     await tick(20)                                    # pause over: the AC heats again
     assert ac["state"] == "heat" and room.decision.reason == "ac"
     assert room.status()["ac_unit"]["running"] is True and room.status()["ac_unit"]["pause"] is False
+    # heating window of the weekday ends (asleep): off at once, even inside the minimum run time
+    w = mgr.ac.heat_window(dt_util.now().date())
+    day_key = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][dt_util.now().weekday()]
+    until = (dt_util.now() + timedelta(minutes=2)).strftime("%H:%M")
+    await mgr.async_save_settings({"ac_heat_times": {**mgr.store.settings["ac_heat_times"], day_key: {"from": "07:30", "until": until}}})
+    await tick(3)
+    assert ac["state"] == "off" and room.decision.reason != "ac" and room.decision.temp == 21   # radiators take over
+    u = next(x for x in mgr.ac.status()["units"] if x["id"] == "u1")
+    assert u["quiet"] is True and u["heat_from"] == "07:30"
+    await tick(25)
+    assert ac["state"] == "off"                                                  # stays off at night
+    await mgr.async_save_settings({"ac_heat_times": {**mgr.store.settings["ac_heat_times"], day_key: {"from": "07:30", "until": "23:59"}}})
+    await tick(2)
+    assert ac["state"] == "heat" and room.decision.reason == "ac"                # window open again
     # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
     ac["temperature"] = 18
     ac_state()
@@ -1367,7 +1381,7 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     await tick(2)
     assert ac["state"] == "off"                                                  # window: off at once
     days = mgr.house_status()["ac"]["today"]
-    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0 and days["commands"] <= 12
+    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0 and days["commands"] <= 15   # +3: night stop and restart
     # switched on with the remote: the beep is switched off as well
     hass.states.async_set("switch.klima_eg_signalton", "on")
     ac["state"] = "cool"
@@ -1701,3 +1715,33 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     # switched off: SmartHeat ignores the boiler
     await mgr.async_save_settings({"boiler_use": False})
     assert mgr.house_status()["boiler"]["found"] is False
+
+
+async def test_ac_heat_window_per_weekday(hass, setup):
+    """Heating with the AC only while awake: own times per weekday, holidays like their profile day."""
+    from datetime import datetime
+    area, calls, client, set_state, ws_factory = setup
+    mgr = hass.data[DOMAIN]["manager"]
+    ws = await ws_factory(hass)
+    await ws.send_json({"id": 90, "type": "smartheat/settings/save", "settings": {
+        "ac_heat_times": {"mon": {"from": "7:30", "until": "25:00"}, "sat": {"from": "08:30", "until": "00:30"}}}})
+    res = await ws.receive_json()
+    assert res["success"]
+    st = mgr.store.settings["ac_heat_times"]
+    assert st["mon"] == {"from": "07:30", "until": "21:00"}      # invalid time -> default
+    assert st["sat"] == {"from": "08:30", "until": "00:30"} and st["sun"] == {"from": "07:30", "until": "21:00"}
+    tz = dt_util.get_default_time_zone()
+    times = {d: {"from": "07:30", "until": "21:00"} for d in ["mon", "tue", "wed", "thu", "fri"]}
+    times["sat"] = {"from": "08:30", "until": "00:30"}          # Saturday evening until after midnight
+    times["sun"] = {"from": "09:00", "until": "21:00"}
+    await mgr.async_save_settings({"ac_heat_times": times})
+    at = lambda y, mo, d, h, mi: datetime(y, mo, d, h, mi, tzinfo=tz)   # noqa: E731
+    ok = mgr.ac.heat_allowed_now
+    assert not ok(at(2026, 12, 7, 7, 0)) and ok(at(2026, 12, 7, 7, 30)) and not ok(at(2026, 12, 7, 21, 0))   # Monday
+    assert not ok(at(2026, 12, 5, 8, 0)) and ok(at(2026, 12, 5, 23, 30))                                   # Saturday
+    assert ok(at(2026, 12, 6, 0, 15)) and not ok(at(2026, 12, 6, 0, 45)) and not ok(at(2026, 12, 6, 8, 59))  # Sunday
+    # holiday on a Tuesday, free days use the Saturday profile
+    mgr.day_remap = {at(2026, 12, 8, 0, 0).date(): 5}
+    assert not ok(at(2026, 12, 8, 8, 0)) and ok(at(2026, 12, 8, 8, 30))
+    assert mgr.ac.heat_from_next(at(2026, 12, 8, 6, 0)) == "08:30"
+    assert mgr.ac.heat_from_next(at(2026, 12, 7, 22, 0)) == "08:30"          # tomorrow = holiday

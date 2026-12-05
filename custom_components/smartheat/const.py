@@ -141,6 +141,8 @@ DEFAULT_SETTINGS = {
     "ac_cool_target": 24.0,
     "ac_cool_pv": True,            # with solar surplus also pre-cool when nobody is home
     "ac_cool_night": True,         # allow cooling 22–6 h
+    # heating with the AC only in this window per weekday (nobody wants it running while asleep)
+    "ac_heat_times": {d: {"from": "07:30", "until": "21:00"} for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")},
     "ac_min_run": 30,              # minutes an AC started by SmartHeat runs at least
     "ac_min_pause": 20,            # minutes before SmartHeat starts it again
     # heating profiles

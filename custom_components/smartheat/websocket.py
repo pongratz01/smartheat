@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule

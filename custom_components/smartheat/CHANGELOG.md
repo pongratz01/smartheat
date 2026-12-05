@@ -1,5 +1,17 @@
 # SmartHeat – Änderungen
 
+## 0.21.0
+
+- Neue Seite „Heizsystem“ (oben neben „Energie“): gezeichnete Anlage mit allen Werten auf einen Blick.
+  - Heizschrank mit Kesselschaltfeld: Anzeige der Kesseltemperatur und Lämpchen für Brenner, Pumpe, Warmwasser, Holz, Heizstab und Störung.
+  - 220-l-Speicher in den Farben seiner Temperatur oben und unten, mit kWh und Heizstab.
+  - Ölkessel mit Brennerflamme, Mischer mit Fahrrichtung, Heizkreispumpe, Warmwasser-Wärmetauscher.
+  - Holzofen links mit Flammen, wenn er brennt.
+  - Haus mit Raumtemperatur und Vorlauf, Warmwasser-Zapfstelle, Öltank mit Füllstand, Außenthermometer.
+- Leitungen sind nach Wassertemperatur eingefärbt. Wo gerade Wasser fließt, bewegen sich die Linien (Pumpe, Brenner oder Holzofen an).
+- Darunter: Laufzeiten heute (Ölbrenner, Holzofen, Heizstab, Mischer) und die Kessel-Karte.
+- Auf dem Handy lässt sich die Zeichnung seitlich wischen und bleibt lesbar.
+
 ## 0.20.0
 
 - Klimaanlagen heizen nur noch zu eigenen Heizzeiten je Wochentag. Standard ist 07:30–21:00 an allen Tagen, Samstag und Sonntag lassen sich anders einstellen. Ein Ende nach Mitternacht ist möglich (z. B. Samstag bis 00:30).

@@ -74,6 +74,21 @@ function tempColor(t) {
   return `rgb(${st[st.length - 1][1]})`;
 }
 
+/* Wassertemperatur → Farbe (Leitungen, Speicher): kalt blau … 75 °C rot */
+const WATER_STOPS = [[10, [96, 150, 214]], [25, [120, 180, 220]], [35, [240, 200, 60]], [50, [255, 150, 30]], [65, [235, 90, 40]], [80, [200, 30, 30]]];
+function waterColor(t) {
+  if (t == null || isNaN(t)) return "#b7bcc3";
+  const st = WATER_STOPS;
+  if (t <= st[0][0]) return `rgb(${st[0][1]})`;
+  for (let i = 1; i < st.length; i++) {
+    if (t <= st[i][0]) {
+      const [t0, c0] = st[i - 1], [t1, c1] = st[i]; const f = (t - t0) / (t1 - t0);
+      return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * f)).join(",")})`;
+    }
+  }
+  return `rgb(${st[st.length - 1][1]})`;
+}
+
 function nightActive(night, m) {
   if (!night || !night.enabled) return false;
   const s = pm(night.start), e = pm(night.end);
@@ -113,6 +128,23 @@ const STYLE = `
   --font: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif));
   --serif: var(--font); --sans: var(--font);
   background: var(--bg); color: var(--ink); font-family: var(--font); font-size:14px; -webkit-font-smoothing: antialiased; }
+.syswrap { margin-top:10px; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+.sysimg { width:100%; height:auto; display:block; max-height:72vh; }
+@media (max-width:760px) { .sysimg { width:760px; max-width:none; max-height:none; } }
+.sysimg .syslbl { font-size:15px; fill:var(--ink2); } .sysimg .sysval { font-size:21px; font-weight:600; fill:var(--ink); }
+.sysimg .syssub { font-size:13px; fill:var(--ink2); } .sysimg .syssub-d { font-size:13px; fill:#4a5058; } .sysimg .sysval-d { font-size:19px; font-weight:600; fill:#2b2f33; }
+.sysimg .systank { font-size:19px; font-weight:600; fill:#fff; paint-order:stroke; stroke:rgba(0,0,0,.35); stroke-width:3px; }
+.sysimg .systank-s { font-size:12px; fill:#fff; paint-order:stroke; stroke:rgba(0,0,0,.35); stroke-width:3px; }
+.sysimg .syslcd { font-size:26px; font-weight:600; fill:#7dfc9c; font-family:monospace; } .sysimg .syslcd-s { font-size:10px; fill:#7dfc9c; letter-spacing:2px; font-family:monospace; }
+.sysimg .sysled-t { font-size:12px; fill:#3f454c; }
+.sysflow { stroke-dasharray:6 14; animation:sysflow 1.1s linear infinite; }
+@keyframes sysflow { to { stroke-dashoffset:-20; } }
+.sysflame { animation:sysflame .9s ease-in-out infinite alternate; transform-box:fill-box; transform-origin:50% 100%; }
+@keyframes sysflame { from { opacity:.85; } to { opacity:1; transform:scaleY(1.08); } }
+.syspump { animation:syspump 1.2s linear infinite; transform-box:fill-box; transform-origin:center; }
+@keyframes syspump { to { transform:rotate(360deg); } }
+.sysled { animation:sysled 1.6s ease-in-out infinite alternate; } @keyframes sysled { from { opacity:.7; } to { opacity:1; } }
+@media (prefers-reduced-motion: reduce) { .sysflow, .sysflame, .syspump, .sysled { animation:none; } }
 :host(.dark) { --bg: var(--primary-background-color, #111111); --s1:#338ced; --s2:#e76624; --ref:#9c9c9c; }
 * { box-sizing:border-box; }
 .ic { vertical-align:-3px; flex:none; }
@@ -480,6 +512,7 @@ class SmartHeatPanel extends HTMLElement {
     if (v === "home") body = this._home();
     else if (v === "stats") { title = "Statistik"; body = this._houseStats(); }
     else if (v === "energy") { title = "Energie"; body = this._energy(); }
+    else if (v === "system") { title = "Heizsystem"; body = this._system(); }
     else if (v === "settings") { title = "Einstellungen"; body = this._settings(); }
     else { title = this.area(this.st.room).name; body = this._room(); }
     root.innerHTML = `
@@ -489,6 +522,7 @@ class SmartHeatPanel extends HTMLElement {
         ${v !== "room" ? `<div class="nav">
           <button class="${v === "home" ? "on" : ""}" data-act="nav" data-view="home">Räume</button>
           <button class="${v === "stats" ? "on" : ""}" data-act="nav" data-view="stats">Statistik</button>
+          <button class="${v === "system" ? "on" : ""}" data-act="nav" data-view="system">Heizsystem</button>
           <button class="${v === "energy" ? "on" : ""}" data-act="nav" data-view="energy">Energie</button>
           ${this.isAdmin ? `<button class="${v === "settings" ? "on" : ""}" data-act="nav" data-view="settings">Einstellungen</button>` : ""}</div>` : ""}
       </div>
@@ -1623,6 +1657,147 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     else if (c.state === "ok") txt = `<span class="ok">✓ Passt zum Oilfox:</span> ${d(c.from)}–${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet daher mit ${num(e.burner_lph)} l je Brennerstunde.`;
     else txt = `<span class="warnc"><b>Passt nicht zum Oilfox:</b></span> ${d(c.from)}–${d(c.to)} laut Oilfox ${num(c.fox)} l, laut Brenner nur ${num(c.burner)} l (${c.factor >= 1 ? "+" : ""}${num((c.factor - 1) * 100)} %). SmartHeat rechnet weiter mit ${num(e.burner_lph_set)} l/h – bitte Ölmenge je Brennerstunde (Kessel-Karte) oder den Oilfox prüfen.`;
     return `<p class="sub" style="margin-top:12px">${txt}</p>`;
+  }
+
+  /* -------------------------------------------------------------- Heizsystem (Zeichnung) */
+  _system() {
+    const h = this.status.house || {}; const b = h.boiler || {}; const sto = h.storage || {}; const e = h.energy || {};
+    const s = this.config.settings;
+    const T = (v, dec = 0) => (v == null || isNaN(v) ? "–" : `${Number(v).toLocaleString("de-DE", { maximumFractionDigits: dec, minimumFractionDigits: dec })}°`);
+    const on = b.found && b.online;
+    const burner = on && b.burner, pump = on && b.pump, wood = !!sto.wood_on, rod = !!(h.pv && h.pv.rod_on);
+    const top = sto.top ?? b.ww_ist, bottom = sto.bottom;
+    const boilerT = b.kessel_ist, flowT = b.vorlauf_ist, woodT = b.feststoffkessel != null && b.feststoffkessel > -30 ? b.feststoffkessel : null;
+    const pipe = (d, t, moving, w = 9) => `<path d="${d}" fill="none" stroke="#5f6670" stroke-width="${w + 4}" stroke-linecap="round" stroke-linejoin="round" opacity=".25"/>
+      <path d="${d}" fill="none" stroke="${waterColor(t)}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>
+      ${moving ? `<path d="${d}" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" class="sysflow" opacity=".85"/>` : ""}`;
+    const flame = (x, y, sc = 1) => `<g transform="translate(${x} ${y}) scale(${sc})"><g class="sysflame">
+      <path d="M0 0 C -22 -18 -14 -42 2 -62 C 4 -44 22 -36 18 -14 C 16 -4 8 2 0 0 Z" fill="#ff7a1a"/>
+      <path d="M2 -4 C -8 -14 -4 -30 4 -40 C 6 -28 14 -22 11 -10 C 9 -4 6 -2 2 -4 Z" fill="#ffd34d"/></g></g>`;
+    const label = (x, y, title, value, sub, anchor = "start") => `<text x="${x}" y="${y}" text-anchor="${anchor}" class="syslbl">${title}</text>
+      <text x="${x}" y="${y + 22}" text-anchor="${anchor}" class="sysval">${value}</text>${sub ? `<text x="${x}" y="${y + 40}" text-anchor="${anchor}" class="syssub">${sub}</text>` : ""}`;
+    const led = (x, y, lit, col, txt) => `<circle cx="${x}" cy="${y}" r="6" fill="${lit ? col : "#9aa1a9"}" ${lit ? `class="sysled"` : ""}/><text x="${x + 11}" y="${y + 4}" class="sysled-t">${txt}</text>`;
+    const tankLevel = e.level != null ? Math.max(0, Math.min(1, e.level / 3000)) : null;
+    const mixArrow = b.mixer === "warmer" ? "▲ wärmer" : b.mixer === "colder" ? "▼ kälter" : "";
+    const state = [
+      !b.found ? `<span class="badge">Kessel nicht verbunden – nur Speicher und Holzofen</span>` : !on ? `<span class="badge warnb">Keine Daten vom Kessel</span>` : "",
+      b.mixer_alarm ? `<span class="badge badb">Mischer reagiert nicht</span>` : "", b.error ? `<span class="badge badb">${esc(b.error)}</span>` : "",
+      burner ? `<span class="badge warnb">Ölbrenner läuft</span>` : on ? `<span class="badge">Ölbrenner aus</span>` : "",
+      wood ? `<span class="badge warnb">Holzofen brennt</span>` : "",
+      pump ? `<span class="badge ok">Heizkreis läuft</span>` : on ? `<span class="badge">Heizkreis aus</span>` : "",
+      rod ? `<span class="badge warnb">Heizstab an (Sonnenstrom)</span>` : "",
+      on && b.dhw_enabled === false ? `<span class="badge">Warmwasser-Ladung gesperrt</span>` : "",
+    ].filter(Boolean).join(" ");
+    const svg = `<svg viewBox="0 0 1000 640" class="sysimg" role="img" aria-label="Heizsystem">
+      <defs>
+        <linearGradient id="sysTank" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${waterColor(top)}"/><stop offset="1" stop-color="${waterColor(bottom ?? top)}"/></linearGradient>
+        <linearGradient id="sysCab" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#eef0f3"/><stop offset=".5" stop-color="#fbfbfc"/><stop offset="1" stop-color="#e6e9ed"/></linearGradient>
+        <radialGradient id="sysGlow"><stop offset="0" stop-color="#ffb347" stop-opacity=".9"/><stop offset="1" stop-color="#ff5a1a" stop-opacity="0"/></radialGradient>
+      </defs>
+
+      <!-- Außen -->
+      <g transform="translate(978 18)"><rect x="-6" y="0" width="12" height="54" rx="6" fill="#fff" stroke="#9aa1a9"/><circle cx="0" cy="62" r="11" fill="${tempColor(h.outdoor_temp ?? 10)}" stroke="#9aa1a9"/>
+        <rect x="-2.5" y="${Math.max(6, 50 - ((h.outdoor_temp ?? 0) + 15) * 1.2)}" width="5" height="${Math.min(48, Math.max(2, ((h.outdoor_temp ?? 0) + 15) * 1.2))}" fill="${tempColor(h.outdoor_temp ?? 10)}"/></g>
+      ${label(958, 28, "Außen", T(h.outdoor_temp, 1), "", "end")}
+
+      <!-- Holzofen links -->
+      <rect x="112" y="70" width="26" height="190" fill="#6b6f75"/><rect x="104" y="62" width="42" height="14" rx="3" fill="#575b60"/>
+      <rect x="50" y="250" width="150" height="270" rx="12" fill="#3a3d41"/><rect x="44" y="244" width="162" height="16" rx="5" fill="#2c2e31"/>
+      <rect x="72" y="300" width="106" height="110" rx="10" fill="${wood ? "#2a1408" : "#1d1f22"}" stroke="#6b6f75" stroke-width="3"/>
+      ${wood ? `<ellipse cx="125" cy="380" rx="52" ry="36" fill="url(#sysGlow)"/>${flame(110, 400, 0.9)}${flame(140, 402, 0.7)}` : `<rect x="88" y="388" width="74" height="10" rx="4" fill="#4a3b2e"/>`}
+      <rect x="72" y="430" width="106" height="60" rx="6" fill="#2f3235"/><rect x="85" y="452" width="80" height="8" rx="4" fill="#45494e"/>
+      <rect x="60" y="520" width="14" height="22" fill="#2c2e31"/><rect x="176" y="520" width="14" height="22" fill="#2c2e31"/>
+      ${label(125, 572, "Holzofen", woodT != null ? T(woodT) : "–", wood ? "brennt – lädt den Speicher" : "aus", "middle")}
+
+      ${pipe("M200 300 H322", woodT, wood)}${pipe("M200 480 H322", woodT != null ? Math.min(woodT, bottom ?? woodT) : null, wood)}
+
+      <!-- Heizschrank -->
+      <rect x="300" y="30" width="370" height="565" rx="16" fill="url(#sysCab)" stroke="#b9bec5" stroke-width="2"/>
+      <rect x="318" y="46" width="334" height="88" rx="10" fill="#dfe3e8" stroke="#c4c9cf"/>
+      <rect x="334" y="60" width="118" height="58" rx="6" fill="#18242e"/>
+      <text x="393" y="84" text-anchor="middle" class="syslcd-s">KESSEL</text><text x="393" y="108" text-anchor="middle" class="syslcd">${boilerT != null ? Math.round(boilerT) + "°" : "--"}</text>
+      ${led(475, 72, burner, "#ff7a1a", "Brenner")}${led(475, 96, pump, "#3cb371", "Pumpe")}${led(475, 120, on && b.dhw_enabled !== false, "#2b9af9", "Warmwasser")}
+      ${led(570, 72, wood, "#ff7a1a", "Holz")}${led(570, 96, rod, "#f5c400", "Heizstab")}${led(570, 120, !!(b.mixer_alarm || b.error), "#e53935", "Störung")}
+      <rect x="316" y="148" width="338" height="432" rx="10" fill="#ffffff" stroke="#d3d7dc" stroke-dasharray="6 5"/>
+
+      <!-- Pufferspeicher 220 l -->
+      <rect x="322" y="166" width="128" height="396" rx="58" fill="url(#sysTank)" stroke="#8d949c" stroke-width="2"/>
+      <rect x="336" y="180" width="18" height="368" rx="9" fill="#fff" opacity=".22"/>
+      <text x="386" y="214" text-anchor="middle" class="systank">${T(top, 1)}</text><text x="386" y="232" text-anchor="middle" class="systank-s">oben</text>
+      <text x="386" y="350" text-anchor="middle" class="systank-s">Speicher ${s.storage_volume || 220} l</text>
+      <text x="386" y="372" text-anchor="middle" class="systank">${sto.kwh != null ? num(sto.kwh) + " kWh" : ""}</text>
+      <text x="386" y="512" text-anchor="middle" class="systank">${T(bottom, 1)}</text><text x="386" y="530" text-anchor="middle" class="systank-s">unten</text>
+      <!-- Heizstab -->
+      <rect x="392" y="452" width="66" height="9" rx="4" fill="${rod ? "#ffcf33" : "#8d949c"}" ${rod ? `class="sysled"` : ""}/><rect x="450" y="446" width="14" height="21" rx="3" fill="#6b7178"/>
+      <text x="470" y="461" class="syssub">Heizstab${rod ? " an" : ""}</text>
+
+      <!-- Heizkreis: Mischer + Pumpe -->
+      ${pipe("M450 200 H515", top, pump)}
+      <path d="M515 186 L545 200 L515 214 Z M575 186 L545 200 L575 214 Z" fill="#7b828a"/><path d="M531 230 L545 200 L559 230 Z" fill="#7b828a"/>
+      <circle cx="545" cy="200" r="6" fill="#4f565e"/>
+      ${pipe("M575 200 H600", flowT, pump)}
+      <circle cx="616" cy="200" r="17" fill="#d23b3b" stroke="#7b1f1f" stroke-width="2"/>
+      <g transform="translate(616 200)"><path d="M-7 -8 L9 0 L-7 8 Z" fill="#fff" ${pump ? `class="syspump"` : ""}/></g>
+      ${pipe("M633 200 H790", flowT, pump)}
+      ${pipe("M790 252 H545 V230", b.vorlauf_ist != null ? b.vorlauf_ist - 10 : null, pump, 7)}
+      ${pipe("M545 252 V262 H450", b.vorlauf_ist != null ? b.vorlauf_ist - 10 : null, false, 7)}
+      ${mixArrow ? `<text x="545" y="176" text-anchor="middle" class="syssub">Mischer ${mixArrow}</text>` : `<text x="545" y="176" text-anchor="middle" class="syssub">Mischer</text>`}
+
+      <!-- Frischwasser-Station (Plattenwärmetauscher) -->
+      ${pipe("M450 300 H520", top, false, 7)}
+      <rect x="520" y="284" width="40" height="76" rx="4" fill="#c9ced4" stroke="#8d949c"/>
+      ${[0, 1, 2, 3, 4, 5].map((i) => `<line x1="524" y1="${292 + i * 11}" x2="556" y2="${292 + i * 11}" stroke="#9aa1a9" stroke-width="2"/>`).join("")}
+      ${pipe("M560 300 H790", b.ww_ist ?? top, false, 7)}
+      ${pipe("M790 346 H560", 12, false, 7)}
+      <text x="540" y="380" text-anchor="middle" class="syssub">Warmwasser-Wärmetauscher</text>
+
+      <!-- Ölkessel mit Brenner -->
+      ${pipe("M470 430 H450", boilerT, burner, 8)}${pipe("M470 532 H450", bottom, burner, 8)}
+      <rect x="470" y="400" width="150" height="160" rx="10" fill="#d5d9de" stroke="#8d949c" stroke-width="2"/>
+      <rect x="490" y="430" width="78" height="70" rx="8" fill="${burner ? "#2a1408" : "#2b2f33"}"/>
+      ${burner ? `<ellipse cx="529" cy="474" rx="40" ry="26" fill="url(#sysGlow)"/>${flame(522, 494, 0.75)}${flame(542, 496, 0.55)}` : ""}
+      <rect x="620" y="440" width="34" height="50" rx="6" fill="#c0392b"/><rect x="626" y="448" width="22" height="8" rx="2" fill="#e57368"/>
+      <text x="545" y="525" text-anchor="middle" class="syssub-d">Ölkessel</text>
+      <text x="545" y="548" text-anchor="middle" class="sysval-d">${T(boilerT)}${b.kessel_soll != null ? ` <tspan class="syssub-d">Soll ${T(b.kessel_soll)}</tspan>` : ""}</text>
+      ${pipe("M654 468 H735", null, false, 4)}
+
+      <!-- Haus / Heizkreis -->
+      <path d="M770 150 L880 92 L990 150 Z" fill="#c9653f"/><rect x="790" y="150" width="180" height="140" rx="4" fill="#fbf7f2" stroke="#d8cfc4"/>
+      <rect x="840" y="214" width="80" height="44" rx="5" fill="#fff" stroke="#9aa1a9"/>${[0, 1, 2, 3, 4, 5].map((i) => `<rect x="${846 + i * 12}" y="219" width="8" height="34" rx="3" fill="${waterColor(pump ? flowT : 22)}"/>`).join("")}
+      <text x="880" y="178" text-anchor="middle" class="syslbl">Räume</text>
+      <text x="880" y="203" text-anchor="middle" class="sysval">${h.avg_temperature != null ? T(h.avg_temperature, 1) : "–"}</text>
+      <text x="880" y="280" text-anchor="middle" class="syssub">${h.rooms_heating ? `${h.rooms_heating} ${h.rooms_heating === 1 ? "Raum heizt" : "Räume heizen"}` : "kein Raum heizt"}</text>
+      <text x="700" y="192" class="syssub">Vorlauf ${T(flowT)}${b.vorlauf_soll != null ? ` · Soll ${T(b.vorlauf_soll)}` : ""}</text>
+      <text x="700" y="272" class="syssub">Rücklauf</text>
+      <!-- Wasserhahn -->
+      <path d="M790 300 h26 a10 10 0 0 1 10 10 v14 h-8 v-10 h-28 Z" fill="#9aa1a9"/><path d="M790 340 h36" stroke="#9aa1a9" stroke-width="6"/>
+      <text x="836" y="312" class="syslbl">Warmwasser</text><text x="836" y="334" class="sysval">${T(b.ww_ist ?? top)}</text>
+      ${b.ww_soll != null ? `<text x="836" y="352" class="syssub">Soll ${T(b.ww_soll)}</text>` : ""}
+      <text x="700" y="362" class="syssub">kalt</text>
+
+      <!-- Öltank -->
+      <rect x="735" y="410" width="230" height="150" rx="30" fill="#efe8d6" stroke="#b5a885" stroke-width="2"/>
+      ${tankLevel != null ? `<clipPath id="sysOil"><rect x="737" y="412" width="226" height="146" rx="28"/></clipPath><rect x="737" y="${412 + 146 * (1 - tankLevel)}" width="226" height="${146 * tankLevel}" fill="#c9a94e" opacity=".55" clip-path="url(#sysOil)"/>` : ""}
+      <text x="850" y="462" text-anchor="middle" class="syslbl">Heizöl</text>
+      <text x="850" y="490" text-anchor="middle" class="sysval">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</text>
+      <text x="850" y="512" text-anchor="middle" class="syssub">${e.today != null ? `heute ${num(e.today)} l` : ""}${e.reach_days ? ` · reicht ~${e.reach_days} Tage` : ""}</text>
+      <text x="485" y="618" text-anchor="middle" class="syslbl">Heizschrank · 220 l Pufferspeicher</text>
+    </svg>`;
+    const t = b.today || {};
+    return `<div class="stack">
+      <div class="card"><div style="display:flex;gap:6px;flex-wrap:wrap">${state}</div>
+        <div class="syswrap">${svg}</div>
+        <div class="kv" style="margin-top:12px">
+          <div><div class="k">Ölbrenner heute</div><div class="v">${minutesText(t.burner_min)}</div><div class="sub">${b.brenner_starts_heute != null ? `${Math.round(b.brenner_starts_heute)} Starts · ` : ""}Heizkreis ${minutesText(t.heat_min)} · Speicher ${minutesText(t.ww_min)}</div></div>
+          <div><div class="k">Holzofen heute</div><div class="v">${minutesText(sto.wood_min_today)}</div></div>
+          <div><div class="k">Heizstab heute</div><div class="v">${minutesText(sto.rod_min_today)}</div></div>
+          ${b.mischer_fahrten_heute != null ? `<div><div class="k">Mischer heute</div><div class="v">${Math.round(b.mischer_fahrten_heute)} Fahrten</div></div>` : ""}
+          ${b.raum_ist != null ? `<div><div class="k">Bedienmodul Wohnzimmer</div><div class="v">${deg(b.raum_ist)}</div></div>` : ""}
+        </div>
+        <p class="hint" style="margin-top:10px">Auf dem Handy seitlich wischen. Leitungsfarbe = Wassertemperatur. Bewegte Linien: Hier fließt gerade Wasser (Pumpe, Brenner oder Holzofen an). Werte direkt vom Kessel (CAN-Bus) und von den Speicherfühlern.</p>
+      </div>
+      ${b.found ? this._boilerCard(b) : ""}
+    </div>`;
   }
 
   _boilerCard(b) {

@@ -25,10 +25,13 @@ KEYS = {
                "brenner_laufzeit_heute", "oel_heute", "oel", "mischer_fahrten_heute",
                "mischer_laufzeit_heute", "uhr_abweichung", "fehler", "e6_fuehler_17", "raum_soll_1",
                "raum_soll_absenk", "ww_soll_bm8", "heizkurve", "heizgrenze_tag", "heizgrenze_nacht",
-               "programmschalter", "betriebsart", "brenner_starts", "brenner_laufzeit"),
+               "programmschalter", "betriebsart", "brenner_starts", "brenner_laufzeit",
+               "programm", "heizbetrieb", "hk_status", "raum_soll_aktuell"),
     "binary_sensor": ("brenner", "pumpe", "mischer_waermer", "mischer_kaelter", "bm8_0x59", "mischer_alarm"),
 }
 OFFLINE_AFTER = timedelta(minutes=30)
+OFF_PROGRAMS = ("Bereitschaft", "Sommerbetrieb")      # control unit: circuit does not heat
+AUTO_PROGRAMS = ("Automatik 1", "Automatik 2")
 BAD = (STATE_UNAVAILABLE, STATE_UNKNOWN, None, "")
 
 
@@ -96,7 +99,21 @@ class BoilerMonitor:
         """Does the heating circuit run (pump on)? None = unknown (no boiler data)."""
         if not self.online():
             return None
+        if self.state("programm") in OFF_PROGRAMS:
+            return False                       # control unit on standby / summer: no room heating
         return self.on("pumpe")
+
+    def setback(self) -> bool:
+        """Heating circuit in setback (night) mode of the control unit: lower flow temperature."""
+        return self.online() and self.state("heizbetrieb") == "Absenkbetrieb"
+
+    def comfort_running(self) -> bool | None:
+        """Circuit runs in day mode – the radiators get full heat."""
+        avail = self.heat_available()
+        if avail is None:
+            return None
+        hb = self.state("heizbetrieb")
+        return bool(avail) and (hb in BAD or hb == "Heizbetrieb")
 
     # ------------------------------------------------------------ every minute
     def tick(self, now: datetime, day: dict) -> None:
@@ -124,8 +141,11 @@ class BoilerMonitor:
             day["pump_min"] = day.get("pump_min", 0) + 1
             day.setdefault("pump_first", mod)
             day["pump_last"] = mod
-        # rooms want heat, but the heating circuit does not run (BM8 time program)
-        if pump is False and self.manager.season_active() and not self.manager.summer_active:
+        if self.state("heizbetrieb") == "Heizbetrieb" and self.heat_available() is not False:
+            day.setdefault("comfort_first", mod)              # day mode of the control unit
+            day["comfort_last"] = mod
+        # rooms want heat, but the heating circuit does not run or only in setback (BM8 time program)
+        if self.comfort_running() is False and self.manager.season_active() and not self.manager.summer_active:
             if self._rooms_want_heat():
                 day["wait_min"] = day.get("wait_min", 0) + 1
                 day.setdefault("wait_first", mod)
@@ -159,26 +179,35 @@ class BoilerMonitor:
         today = dt_util.now().date().isoformat()
         return [days[k] for k in sorted(days) if k < today][-n:]
 
+    @staticmethod
+    def _start_end(x: dict) -> tuple[int, int] | None:
+        """Day mode of the circuit: from the control unit (day/setback) if known, else pump times."""
+        if x.get("comfort_first") is not None:
+            return x["comfort_first"], x["comfort_last"]
+        if x.get("pump_first") is not None:
+            return x["pump_first"], x["pump_last"]
+        return None
+
     def circuit_hours(self) -> tuple[str, str] | None:
-        """Learned running time of the heating circuit (median of the last days)."""
-        ds = [x for x in self._days() if x.get("pump_first") is not None]
+        """Learned day-mode time of the heating circuit (median of the last days)."""
+        ds = [se for x in self._days() if (se := self._start_end(x))]
         if len(ds) < 2:
             return None
-        return _hm(median(x["pump_first"] for x in ds)), _hm(median(x["pump_last"] for x in ds) + 1)
+        return _hm(median(s for s, _ in ds)), _hm(median(e for _, e in ds) + 1)
 
     def advice(self) -> dict | None:
         """Rooms regularly want heat before the heating circuit starts in the morning."""
-        ds = [x for x in self._days() if x.get("pump_first") is not None]
-        waits = [x for x in ds if x.get("wait_first") is not None and x["wait_first"] < x["pump_first"]
+        ds = [(x, se) for x in self._days() if (se := self._start_end(x))]
+        waits = [(x, se) for x, se in ds if x.get("wait_first") is not None and x["wait_first"] < se[0]
                  and x.get("wait_min", 0) >= 20]
         if len(ds) < 2 or len(waits) < max(2, len(ds) // 2):
             return None
-        want = median(x["wait_first"] for x in waits)
-        start = median(x["pump_first"] for x in ds)
+        want = median(x["wait_first"] for x, _ in waits)
+        start = median(se[0] for _, se in ds)
         if start - want < 20:
             return None
         return {"want": _hm(want), "start": _hm(start), "suggest": _hm(max(0, want - 30)),
-                "minutes": round(median(x.get("wait_min", 0) for x in waits))}
+                "minutes": round(median(x.get("wait_min", 0) for x, _ in waits))}
 
     def circuit_plan(self) -> dict | None:
         """Recommended time program for the heating circuit, from all room schedules."""
@@ -211,12 +240,20 @@ class BoilerMonitor:
                                          "brenner_starts_heute", "brenner_laufzeit_heute", "oel_heute",
                                          "mischer_fahrten_heute", "mischer_laufzeit_heute", "uhr_abweichung",
                                          "e6_fuehler_17", "raum_soll_1", "raum_soll_absenk", "ww_soll_bm8", "heizkurve",
-                                         "heizgrenze_tag", "heizgrenze_nacht", "brenner_starts", "brenner_laufzeit", "oel")}
+                                         "heizgrenze_tag", "heizgrenze_nacht", "brenner_starts", "brenner_laufzeit", "oel",
+                                         "raum_soll_aktuell")}
         hours = self.circuit_hours()
         err = self.state("fehler")
         return {
             "found": True, "online": self.online(), "entities": self.ents, **vals,
             "burner": self.on("brenner"), "pump": self.on("pumpe"), "dhw_enabled": self.on("bm8_0x59"),
+            "program": (p if (p := self.state("programm")) not in BAD and p != "unbekannt" else None),
+            "program_auto": self.state("programm") in AUTO_PROGRAMS if self.state("programm") not in BAD else None,
+            "program_off": self.state("programm") in OFF_PROGRAMS,
+            "mode": (m if (m := self.state("heizbetrieb")) not in BAD and m != "unbekannt" else None),
+            # hot water charging: release of the control unit and the boiler's time program (set point 10 °C = off)
+            "dhw_active": None if not self.online() else (self.on("bm8_0x59") is not False
+                                                          and (self.num("ww_soll") is None or self.num("ww_soll") > 15)),
             "mixer": "warmer" if self.on("mischer_waermer") else "colder" if self.on("mischer_kaelter") else None,
             "mixer_alarm": bool(self.on("mischer_alarm")),
             "error": err if err not in BAD and err != "OK" else None,

@@ -812,7 +812,10 @@ class SmartHeatManager:
             "cold_boost": self.cold_boost,
             "rooms_heating": sum(1 for r in rooms if r["heating"]),
             "avg_temperature": round(sum(temps) / len(temps), 1) if temps else None,
-            "heating_minutes_today": sum(r["today"]["heating"] for r in rooms),
+            # time in which at least one room heated (not the sum over all rooms)
+            "heating_minutes_today": round(self.energy.data.get("days", {}).get(dt_util.now().date().isoformat(), {})
+                                           .get("house_heat_min", 0)),
+            "room_heating_minutes_today": sum(r["today"]["heating"] for r in rooms),
             "ventilate": [r["area_id"] for r in rooms if r["ventilation"] and r["ventilation"]["recommended"]],
             "presence": self.presence if self.store.settings["presence_enabled"] else None,
             "presence_log": list(self.store.runtime.get("presence_log", []))[-15:],

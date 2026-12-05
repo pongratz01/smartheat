@@ -1662,6 +1662,7 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     ents = {}
     for dom, key in [("sensor", "aussen"), ("sensor", "kessel_ist"), ("sensor", "vorlauf_ist"), ("sensor", "vorlauf_soll"),
                      ("sensor", "feststoffkessel"), ("sensor", "fehler"), ("sensor", "oel_heute"),
+                     ("sensor", "programm"), ("sensor", "heizbetrieb"), ("sensor", "ww_soll"),
                      ("binary_sensor", "brenner"), ("binary_sensor", "pumpe"), ("binary_sensor", "mischer_alarm")]:
         ents[key] = reg.async_get_or_create(dom, "mqtt", f"olymp_h220_{key}", suggested_object_id=f"olymp_heizung_{key}").entity_id
 
@@ -1739,6 +1740,31 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     assert st["plan"]["groups"] == [{"days": "Mo–So", "periods": [{"start": "00:00", "end": "24:00", "first": area.name, "last": area.name}]}]
     assert st["circuit"] == {"start": "06:00", "end": "22:00"}
     assert st["advice"] == {"want": "05:00", "start": "06:00", "suggest": "04:30", "minutes": 60}
+    # day mode of the control unit known (heizbetrieb): learned from it instead of the pump
+    for i in range(1, 4):
+        days[(base - timedelta(days=i)).isoformat()].update({"comfort_first": 300, "comfort_last": 1259})
+    mgr.boiler._plan = None
+    assert mgr.house_status()["boiler"]["circuit"] == {"start": "05:00", "end": "21:00"}
+
+    # control unit on standby: the circuit does not heat; setback: no "radiator not warm" alarm
+    boiler(brenner="on", pumpe="on", programm="Bereitschaft", heizbetrieb="Heizbetrieb", ww_soll=10.0)
+    await tick()
+    st = mgr.house_status()["boiler"]
+    assert mgr.boiler.heat_available() is False and st["program_off"] and st["program"] == "Bereitschaft"
+    assert st["dhw_active"] is False                                   # boiler time program: set point 10 °C = off
+    boiler(programm="Automatik 1", heizbetrieb="Absenkbetrieb", ww_soll=55.0)
+    await tick()
+    st = mgr.house_status()["boiler"]
+    assert mgr.boiler.setback() and mgr.boiler.comfort_running() is False and st["mode"] == "Absenkbetrieb"
+    assert st["program_auto"] and st["dhw_active"] is True
+    events.clear()
+    room._noheat = None
+    await tick(40)
+    assert not any(e["type"] == "no_heat" for e in events)              # lower flow on purpose
+    # whole house heating time: at most the elapsed time of the day, not the sum of all rooms
+    h = mgr.house_status()
+    assert h["heating_minutes_today"] <= dt_util.now().hour * 60 + dt_util.now().minute + 1
+    assert h["heating_minutes_today"] == round(mgr.energy.data["days"][dt_util.now().date().isoformat()]["house_heat_min"])
     # switched off: SmartHeat ignores the boiler
     await mgr.async_save_settings({"boiler_use": False})
     assert mgr.house_status()["boiler"]["found"] is False

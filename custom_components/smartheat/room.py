@@ -720,6 +720,7 @@ class RoomController:
             and d.temp - cur >= 1.0 and d.reason not in ("window", "exercise") and not self._window_raw_open
             and self.status_heating()
             and self.manager.boiler.heat_available() is not False     # circuit pump off: no hot water anyway
+            and not self.manager.boiler.setback()                     # setback mode: lower flow on purpose
         )
         if not demand:
             self._noheat = None

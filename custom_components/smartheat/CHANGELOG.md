@@ -1,5 +1,34 @@
 # SmartHeat – Änderungen
 
+## 0.24.0
+
+- Grundriss bearbeiten per Drag & Drop: unter Grundriss „Heizkörper & Klimaanlagen verschieben“.
+  - Heizkörper und Klimaanlagen mit Finger oder Maus an die richtige Stelle ziehen.
+  - Antippen wählt aus, dann drehen, länger, kürzer oder löschen.
+  - Raum antippen, um dort einen Heizkörper hinzuzufügen.
+  - Speichern nicht vergessen. Geht auch ohne geladene Grundriss-Datei (Kachel-Ansicht).
+- Startseite:
+  - Die Etagen-Knöpfe am Grundriss schalten sofort um. Vorher wirkte der Klick erst beim nächsten Öffnen, deshalb erschien jedes Mal eine andere Etage.
+  - Beim Öffnen wird immer das Erdgeschoss gezeigt.
+- Neue Kessel-Werte eingebunden:
+  - Betriebsart des Bedienmoduls (Automatik, Tag, Nacht, Sommer, Bereitschaft)
+  - Heizbetrieb oder Absenkbetrieb
+  - wirksamer Raum-Soll inklusive Drehknopf
+- So nutzt SmartHeat die neuen Werte:
+  - Bedienmodul auf Bereitschaft oder Sommer: Der Heizkreis gilt als aus, und es kommt ein Hinweis.
+  - Absenkbetrieb: Es kommt kein Fehlalarm „Heizkörper wird nicht warm“. Im Raum steht, dass der Heizkreis abgesenkt ist.
+  - Die Heizbetriebs-Zeiten werden aus Heizbetrieb/Absenkung gelernt statt aus der Pumpe. So erkennt SmartHeat genauer, wenn Räume schon vor Beginn des Heizbetriebs warm sein wollen.
+- Heizsystem:
+  - In der Zeichnung steht, ob die Warmwasser-Ladung frei oder durch das Zeitprogramm gesperrt ist (Warmwasser-Soll des Kessels 10 °C = aus).
+  - Das Bedienmodul ist mit Betriebsart und Heiz- oder Absenkbetrieb zu sehen.
+  - Der Hinweis „Warmwasser-Soll Bedienmodul ≠ Kessel“ ist entfernt: Bei Heizkreis 2 gilt nur der Wert am Kessel.
+  - Fühler 0x17 heißt jetzt „Feststoff-Zulauf“.
+- Statistik:
+  - „Heizdauer im ganzen Haus“ zeigt jetzt, wie lange mindestens ein Raum geheizt hat, höchstens 24 h. Vorher war es die Summe aller Räume (z. B. 60 h).
+  - Neu ist die Brennerlaufzeit pro Tag.
+  - Die Summe gibt es weiter als „Heizzeit aller Räume zusammengezählt“, mit Erklärung.
+  - Der Hinweis „Heute … geheizt“ auf der Räume-Seite und der Haus-Sensor zählen jetzt ebenfalls die echte Zeit.
+
 ## 0.23.0
 
 - Neue Startseite „Übersicht“: oben ein farbiges Band mit dem Wichtigsten in einem Satz (grün = alles gut, orange = heizt auf / Fenster offen, rot = Problem), dazu Außen-, Innen- und Kesseltemperatur. Darunter Hinweise und Kacheln:

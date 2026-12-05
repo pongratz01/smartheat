@@ -63,6 +63,8 @@ class EnergyTracker:
         s = self.manager.store.settings
         day = self._day(now)
         day["hdd"] += hdd_minute(self.manager.outdoor_temp, float(s["hdd_base"]))
+        if any(r.status_heating() for r in self.manager.rooms.values()):
+            day["house_heat_min"] = day.get("house_heat_min", 0) + 1     # at least one room heats
         level = self.level()
         boiler = self.manager.boiler
         burner_oil = boiler.found          # oil from burner minutes; the tank gauge only checks it

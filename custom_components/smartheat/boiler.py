@@ -23,7 +23,9 @@ KEYS = {
     "sensor": ("aussen", "kessel_ist", "kessel_soll", "kessel_anforderung", "ww_ist", "ww_soll",
                "vorlauf_ist", "vorlauf_soll", "feststoffkessel", "raum_ist", "brenner_starts_heute",
                "brenner_laufzeit_heute", "oel_heute", "oel", "mischer_fahrten_heute",
-               "mischer_laufzeit_heute", "uhr_abweichung", "fehler"),
+               "mischer_laufzeit_heute", "uhr_abweichung", "fehler", "e6_fuehler_17", "raum_soll_1",
+               "raum_soll_absenk", "ww_soll_bm8", "heizkurve", "heizgrenze_tag", "heizgrenze_nacht",
+               "programmschalter", "betriebsart", "brenner_starts", "brenner_laufzeit"),
     "binary_sensor": ("brenner", "pumpe", "mischer_waermer", "mischer_kaelter", "bm8_0x59", "mischer_alarm"),
 }
 OFFLINE_AFTER = timedelta(minutes=30)
@@ -50,7 +52,8 @@ class BoilerMonitor:
     # ------------------------------------------------------------ entities
     def _find(self, now: datetime) -> None:
         # look again every minute until the burner is there, then every 10 min for the rest
-        if self._found_at and "brenner" in self.ents and (len(self.ents) >= 26 or now - self._found_at < timedelta(minutes=10)):
+        if self._found_at and "brenner" in self.ents and (len(self.ents) >= sum(map(len, KEYS.values()))
+                                                          or now - self._found_at < timedelta(minutes=10)):
             return
         if self._found_at and now - self._found_at < timedelta(minutes=1):
             return
@@ -206,7 +209,9 @@ class BoilerMonitor:
         vals = {k: self.num(k) for k in ("aussen", "kessel_ist", "kessel_soll", "kessel_anforderung", "ww_ist",
                                          "ww_soll", "vorlauf_ist", "vorlauf_soll", "feststoffkessel", "raum_ist",
                                          "brenner_starts_heute", "brenner_laufzeit_heute", "oel_heute",
-                                         "mischer_fahrten_heute", "mischer_laufzeit_heute", "uhr_abweichung")}
+                                         "mischer_fahrten_heute", "mischer_laufzeit_heute", "uhr_abweichung",
+                                         "e6_fuehler_17", "raum_soll_1", "raum_soll_absenk", "ww_soll_bm8", "heizkurve",
+                                         "heizgrenze_tag", "heizgrenze_nacht", "brenner_starts", "brenner_laufzeit", "oel")}
         hours = self.circuit_hours()
         err = self.state("fehler")
         return {

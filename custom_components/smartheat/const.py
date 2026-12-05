@@ -182,6 +182,7 @@ DEFAULT_SETTINGS = {
     "notify_quiet_end": "07:00",
     "window_long_minutes": 20,
     "battery_low": 15,
+    "floorplan": {},               # drawn floor plan (imported in the panel; stays in this HA, not in the code)
     "boiler_use": True,            # use the Olymp boiler (CAN bus via olymp-can-mqtt) when found
     "burner_lph": 2.26,            # l/h of the burner nozzle (Danfoss 0,50 gph at 10 bar); fine-tuned by the tank gauge
 }

@@ -1,5 +1,25 @@
 # SmartHeat – Änderungen
 
+## 0.23.0
+
+- Neue Startseite „Übersicht“: oben ein farbiges Band mit dem Wichtigsten in einem Satz (grün = alles gut, orange = heizt auf / Fenster offen, rot = Problem), dazu Außen-, Innen- und Kesseltemperatur. Darunter Hinweise und Kacheln:
+  - Räume: kleine Thermometer-Liste mit Ziel-Markierung.
+  - Heizsystem: Kessel, Speicher als Füllstand, Holzofen, Vorlauf.
+  - Heizöl: Tank, heute, Monat, Reichweite, Oilfox-Abgleich.
+  - Klimaanlagen: Zustand, Leistung gerade, kWh heute.
+  - Sonnenstrom.
+  - Ein Grundriss je Etage zum Umschalten.
+- Neue Seite „Grundriss“: alle Etagen gezeichnet.
+  - Räume in der Farbe ihrer Temperatur, mit Ist, Ziel und Feuchte.
+  - Heizkörper an ihrer Stelle; heizen sie, sind sie orange und es steigt Wärme auf.
+  - Fenster offen: blau gestrichelter Rahmen.
+  - Klimaanlagen an der Wand mit aktueller Leistung.
+  - Heizraum mit Kessel und Brenner, Tankraum mit Ölstand.
+  - Antippen öffnet den Raum.
+- Der Grundriss wird als Datei geladen und nur im eigenen Home Assistant gespeichert, nicht im öffentlichen Code. Ohne Datei erscheinen die Räume als Kacheln je Etage.
+- Heizsystem: neue Karte „Regler-Einstellungen & Zähler“ mit Heizkurve, Heizgrenzen, Raum- und Absenk-Soll und Warmwasser-Soll des Bedienmoduls (mit Hinweis, wenn der Kesselregler einen anderen Wert nimmt). Dazu Kessel-Anforderung, Fühler 0x17, Brennerstunden, Starts und Öl gesamt sowie die Uhrabweichung der Heizung.
+- Die Navigation lässt sich auf dem Handy seitlich wischen.
+
 ## 0.22.0
 
 - Kritische Benachrichtigungen: Fehler und kritische Meldungen kommen als kritische Benachrichtigung der Home-Assistant-App. Auf dem iPhone mit Ton trotz Lautlos und Fokus, auf Android über den Alarm-Kanal. Alles andere kommt wie bisher normal.

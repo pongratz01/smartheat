@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -192,6 +192,10 @@ async def ws_save_settings(hass, connection, msg):
                 clean[key] = str(value or "")
             else:
                 clean[key] = type(default)(value)
+    if "floorplan" in clean:
+        fp = clean["floorplan"]
+        ok = isinstance(fp, dict) and isinstance(fp.get("floors", []), list) and len(str(fp)) < 200_000
+        clean["floorplan"] = fp if ok else {}
     if "notify_critical" in clean:
         clean["notify_critical"] = [k for k in clean["notify_critical"] if k in EVENT_KINDS] \
             if isinstance(clean["notify_critical"], list) else DEFAULT_SETTINGS["notify_critical"]

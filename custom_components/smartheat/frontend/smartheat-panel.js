@@ -145,6 +145,38 @@ const STYLE = `
 @keyframes syspump { to { transform:rotate(360deg); } }
 .sysled { animation:sysled 1.6s ease-in-out infinite alternate; } @keyframes sysled { from { opacity:.7; } to { opacity:1; } }
 @media (prefers-reduced-motion: reduce) { .sysflow, .sysflame, .syspump, .sysled { animation:none; } }
+.nav { overflow-x:auto; scrollbar-width:none; } .nav::-webkit-scrollbar { display:none; } .nav button { white-space:nowrap; }
+.ovhero { display:flex; gap:18px; align-items:center; flex-wrap:wrap; color:#fff; border:none; background:linear-gradient(135deg,#2f6f9e,#4aa3d8); }
+.ovhero.ovm-heat { background:linear-gradient(135deg,#d9622b,#f2a14b); } .ovhero.ovm-warn { background:linear-gradient(135deg,#b7791f,#e0b04a); }
+.ovhero.ovm-bad { background:linear-gradient(135deg,#b3261e,#e35d4f); } .ovhero.ovm-ok { background:linear-gradient(135deg,#2e7d5b,#4cae7f); }
+.ovh-l { flex:1; min-width:220px; } .ovh-greet { font-size:15px; opacity:.9; } .ovh-mood { font-size:26px; font-weight:600; margin:4px 0 6px; line-height:1.2; }
+.ovh-meta { font-size:14px; opacity:.9; } .ovh-r { display:flex; gap:22px; } .ovh-k { font-size:12px; opacity:.85; text-transform:uppercase; letter-spacing:.5px; }
+.ovh-v { font-size:30px; font-weight:600; display:flex; align-items:center; gap:4px; }
+.ovgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; margin-top:14px; }
+.ovtile { cursor:pointer; transition:transform .12s, box-shadow .12s; margin:0; } .ovtile:hover { transform:translateY(-2px); box-shadow:0 6px 18px rgba(0,0,0,.08); }
+.ovtile.ovhot { box-shadow:inset 0 0 0 2px rgba(255,122,26,.45); }
+.ovt-h { display:flex; align-items:center; gap:6px; font-weight:600; color:var(--ink2); font-size:14px; } .ovt-go { margin-left:auto; font-size:20px; opacity:.5; }
+.ovbig { font-size:34px; font-weight:600; margin:6px 0 2px; }
+.ovrooms { margin-top:10px; display:flex; flex-direction:column; gap:6px; }
+.ovroom { display:grid; grid-template-columns:96px 1fr 70px; align-items:center; gap:8px; font-size:13px; }
+.ovr-n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .ovr-t { text-align:right; display:flex; justify-content:flex-end; align-items:center; gap:2px; }
+.ovr-bar { position:relative; height:8px; border-radius:4px; background:var(--card2); } .ovr-bar i { position:absolute; left:0; top:0; bottom:0; border-radius:4px; }
+.ovr-bar b { position:absolute; top:-3px; width:2px; height:14px; background:var(--ink); opacity:.6; }
+.ovsys { display:flex; gap:14px; align-items:flex-end; margin-top:10px; } .ovtank { width:34px; height:86px; border-radius:17px; border:2px solid var(--line); position:relative; overflow:hidden; background:var(--card2); }
+.ovtank i { position:absolute; left:0; right:0; bottom:0; }
+.ovbar { height:10px; border-radius:5px; background:var(--card2); margin:8px 0 4px; overflow:hidden; } .ovbar i { display:block; height:100%; background:#c9a94e; }
+.ovac { display:grid; grid-template-columns:1fr auto; gap:0 8px; padding:6px 0; border-bottom:1px solid var(--line); font-size:14px; } .ovac .sub { grid-column:1/3; }
+.fpimg { width:100%; height:auto; display:block; } .fpsmall { max-height:46vh; }
+@media (max-width:760px) { .fpimg { width:720px; max-width:none; } }
+.fpimg .fpname { fill:var(--ink); font-weight:600; } .fpimg .fpunheated { fill:var(--ink2); font-weight:500; }
+.fpimg .fptemp { fill:var(--ink); font-weight:700; } .fpimg .fpsub { fill:var(--ink2); }
+.fpheat { animation:fpheat 1.8s ease-in-out infinite alternate; } @keyframes fpheat { from { opacity:.35; } to { opacity:1; } }
+.fpwin { animation:fpwin 1s linear infinite; } @keyframes fpwin { to { stroke-dashoffset:-14; } }
+.fpwave { animation:fpwave 1.4s ease-in-out infinite; } @keyframes fpwave { 0% { opacity:0; transform:translateY(3px); } 50% { opacity:1; } 100% { opacity:0; transform:translateY(-3px); } }
+.fplegend { display:flex; flex-wrap:wrap; gap:12px; font-size:13px; color:var(--ink2); margin:0 0 10px; } .fplegend i { display:inline-block; width:14px; height:14px; border-radius:3px; margin-right:5px; vertical-align:-2px; }
+.fplegend .fphatch { background:repeating-linear-gradient(45deg,var(--card2),var(--card2) 3px,var(--line) 3px,var(--line) 5px); }
+.pill.on { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
+@media (prefers-reduced-motion: reduce) { .fpheat, .fpwin, .fpwave { animation:none; } }
 :host(.dark) { --bg: var(--primary-background-color, #111111); --s1:#338ced; --s2:#e76624; --ref:#9c9c9c; }
 * { box-sizing:border-box; }
 .ic { vertical-align:-3px; flex:none; }
@@ -381,7 +413,7 @@ class SmartHeatPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.st = { view: "home", tab: "plan", day: DAYS[todayIdx()], planFor: "room", snap: 15, range: "7d" };
+    this.st = { view: "overview", tab: "plan", day: DAYS[todayIdx()], planFor: "room", snap: 15, range: "7d" };
     try { this.st.stab = localStorage.getItem("smartheat-stab") || "general"; } catch (e) { this.st.stab = "general"; }
     this.config = null; this.status = { rooms: {}, house: {} }; this.candidates = []; this.draft = null; this.dirty = false;
     this.devEnts = {}; this.charts = {};
@@ -509,7 +541,9 @@ class SmartHeatPanel extends HTMLElement {
     if (!this.config) return;
     const root = this.shadowRoot.getElementById("root");
     const v = this.st.view; let title = "Heizung", body = "";
-    if (v === "home") body = this._home();
+    if (v === "overview") { title = "SmartHeat"; body = this._overview(); }
+    else if (v === "home") { title = "Räume"; body = this._home(); }
+    else if (v === "plan") { title = "Grundriss"; body = this._planPage(); }
     else if (v === "stats") { title = "Statistik"; body = this._houseStats(); }
     else if (v === "energy") { title = "Energie"; body = this._energy(); }
     else if (v === "system") { title = "Heizsystem"; body = this._system(); }
@@ -520,7 +554,9 @@ class SmartHeatPanel extends HTMLElement {
         ${v === "room" ? `<button class="iconbtn" data-act="back" title="Zurück">${icon("back", 22)}</button>` : `<button class="iconbtn" data-act="menu" title="Menü">${icon("menu", 22)}</button>`}
         <h1>${esc(title)}</h1>
         ${v !== "room" ? `<div class="nav">
+          <button class="${v === "overview" ? "on" : ""}" data-act="nav" data-view="overview">Übersicht</button>
           <button class="${v === "home" ? "on" : ""}" data-act="nav" data-view="home">Räume</button>
+          <button class="${v === "plan" ? "on" : ""}" data-act="nav" data-view="plan">Grundriss</button>
           <button class="${v === "stats" ? "on" : ""}" data-act="nav" data-view="stats">Statistik</button>
           <button class="${v === "system" ? "on" : ""}" data-act="nav" data-view="system">Heizsystem</button>
           <button class="${v === "energy" ? "on" : ""}" data-act="nav" data-view="energy">Energie</button>
@@ -542,6 +578,11 @@ class SmartHeatPanel extends HTMLElement {
     if (this.st.view === "home") {
       const g = root.querySelector("#home-live");
       if (g && !(act && g.contains(act))) { g.innerHTML = this._homeLive(); this._bind(g); }
+    } else if (["overview", "plan", "system"].includes(this.st.view)) {
+      const id = { overview: "#ov-live", plan: "#plan-live", system: "#sys-live" }[this.st.view];
+      const g = root.querySelector(id);
+      const fn = { overview: () => this._overviewLive(), plan: () => this._planLive(), system: () => this._systemLive() }[this.st.view];
+      if (g && !(act && g.contains(act))) { g.innerHTML = fn(); this._bind(g); }
     } else if (this.st.view === "room") {
       const h = root.querySelector("#room-live");
       if (h && !(act && h.contains(act))) { h.innerHTML = this._roomHero(); this._bind(h); }
@@ -1659,8 +1700,194 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     return `<p class="sub" style="margin-top:12px">${txt}</p>`;
   }
 
+  /* -------------------------------------------------------------- Übersicht */
+  _overview() { return `<div id="ov-live">${this._overviewLive()}</div>`; }
+
+  _overviewLive() {
+    const h = this.status.house || {}; const b = h.boiler || {}; const sto = h.storage || {}; const e = h.energy || {};
+    const ids = Object.keys(this.config.rooms);
+    const rooms = ids.map((id) => ({ id, name: this.area(id).name, s: this.rs(id) || {} })).filter((r) => r.s.current_temperature != null);
+    const heating = rooms.filter((r) => r.s.heating);
+    const windows = rooms.filter((r) => r.s.window_open);
+    const cold = rooms.filter((r) => r.s.target != null && r.s.target - r.s.current_temperature >= 1 && r.s.hvac !== "off");
+    const notesHtml = this._notes();
+    const nNotes = (notesHtml.match(/class="note /g) || []).length;
+    const problems = (h.problems || 0) + (b.mixer_alarm ? 1 : 0) + (b.error ? 1 : 0) + (b.found && !b.online ? 1 : 0);
+    const mood = problems ? { cls: "bad", t: `${problems} ${problems === 1 ? "Problem braucht" : "Probleme brauchen"} Aufmerksamkeit` }
+      : windows.length ? { cls: "warn", t: `${windows.length === 1 ? `Fenster offen im Raum ${esc(windows[0].name)}` : `${windows.length} Fenster offen`}` }
+      : cold.length ? { cls: "heat", t: `${cold.length === 1 ? `${esc(cold[0].name)} heizt auf` : `${cold.length} Räume heizen auf`}` }
+      : { cls: "ok", t: "Alles im grünen Bereich" };
+    const pres = h.presence === "away" ? "Niemand zu Hause – abgesenkt" : h.presence === "returning" && h.returning ? `${esc(h.returning.name)} kommt heim` : h.vacation ? "Urlaub" : h.guest_until ? "Gäste da" : "Zu Hause";
+    const now = new Date();
+    const tile = (view, ico, title, body, cls = "") => `<div class="card ovtile ${cls}" data-act="nav" data-view="${view.split(":")[0]}"${view.includes(":") ? ` data-stab="${view.split(":")[1]}"` : ""}><div class="ovt-h">${icon(ico, 18)} ${title}<span class="ovt-go">›</span></div>${body}</div>`;
+    const big = (v, sub = "") => `<div class="ovbig">${v}</div>${sub ? `<div class="sub">${sub}</div>` : ""}`;
+    // Räume: kleine Thermometer-Liste
+    const sorted = [...rooms].sort((a, b2) => (b2.s.target ?? 0) - b2.s.current_temperature - ((a.s.target ?? 0) - a.s.current_temperature));
+    const roomRows = sorted.slice(0, 6).map((r) => { const t = r.s.current_temperature, tg = r.s.target;
+      const pct = Math.max(4, Math.min(100, ((t - 10) / 16) * 100));
+      return `<div class="ovroom"><span class="ovr-n">${esc(r.name)}</span><span class="ovr-bar"><i style="width:${pct}%;background:${tempColor(t)}"></i>${tg != null ? `<b style="left:${Math.max(0, Math.min(100, ((tg - 10) / 16) * 100))}%"></b>` : ""}</span><span class="ovr-t">${deg(t)}${r.s.heating ? ` ${icon("flame", 13)}` : ""}${r.s.window_open ? ` ${icon("window", 13)}` : ""}</span></div>`; }).join("");
+    const acUnits = (h.ac || {}).units || [];
+    const acTxt = (u) => u.reason ? ({ pv: "heizt mit Sonne", cheaper: "heizt (günstiger)", support: "hilft heizen", cool: "kühlt", cool_pv: "kühlt mit Sonne", manual: "von Hand", foreign: "läuft (fremd)" })[u.reason] || u.reason : u.quiet ? "Nachtruhe" : "aus";
+    const tiles = [
+      tile("home", "home", "Räume", `${big(h.avg_temperature != null ? deg(h.avg_temperature) : "–", `${heating.length ? `${heating.length} ${heating.length === 1 ? "Raum heizt" : "Räume heizen"}` : "kein Raum heizt"}${windows.length ? ` · ${windows.length} Fenster offen` : ""}`)}<div class="ovrooms">${roomRows}</div>`),
+      b.found || sto.configured ? tile("system", "flame", "Heizsystem", `${big(b.kessel_ist != null ? `${Math.round(b.kessel_ist)}°` : sto.top != null ? deg(sto.top) : "–", b.found ? (b.online ? `Kessel ${b.burner ? "– Brenner läuft" : "– Brenner aus"} · Heizkreis ${b.pump ? "läuft" : "aus"}` : "keine Daten vom Kessel") : "Speicher oben")}
+        <div class="ovsys">${sto.configured ? `<div class="ovtank"><i style="height:${Math.max(6, Math.min(100, ((sto.mean ?? sto.top ?? 20) - 20) / 55 * 100))}%;background:linear-gradient(${waterColor(sto.top)},${waterColor(sto.bottom ?? sto.top)})"></i></div>
+          <div class="sub">Speicher ${deg(sto.top)} / ${deg(sto.bottom)}<br>${sto.kwh != null ? `${num(sto.kwh)} kWh gespeichert` : ""}${sto.wood_on ? "<br><b class='heat'>Holzofen brennt</b>" : ""}${b.vorlauf_ist != null ? `<br>Vorlauf ${deg(b.vorlauf_ist)}` : ""}</div>` : ""}</div>`, b.burner || sto.wood_on ? "ovhot" : "") : "",
+      e.configured ? tile("energy", "drop", "Heizöl", `${big(e.level != null ? `${Math.round(e.level).toLocaleString("de-DE")} l` : "–", `${e.today != null ? `heute ${num(e.today)} l` : ""}${e.month_cost != null ? ` · Monat ${euro(e.month_cost)}` : ""}`)}
+        ${e.level != null ? `<div class="ovbar"><i style="width:${Math.min(100, e.level / 30)}%"></i></div>` : ""}<div class="sub">${e.reach_days ? `reicht noch ~${e.reach_days} Tage` : ""}${e.check && e.check.state === "ok" ? " · ✓ passt zum Oilfox" : e.check && e.check.state === "mismatch" ? " · <b class='warnc'>passt nicht zum Oilfox</b>" : ""}</div>`) : "",
+      acUnits.length ? tile(this.isAdmin ? "settings:ac" : "energy", "ac", "Klimaanlagen", acUnits.map((u) => `<div class="ovac"><span>${esc(u.name)}</span><b class="${u.mode === "cool" ? "cool" : u.reason ? "heat" : ""}">${acTxt(u)}</b>
+        <span class="sub">${u.power_now ? `${Math.round(u.power_now)} W` : u.power_entity_used ? "0 W" : ""}${u.today_measured && u.today_measured.total ? ` · heute ${num(u.today_measured.total)} kWh` : ""}</span></div>`).join(""), "") : "",
+      h.pv && h.pv.enabled ? tile(this.isAdmin ? "settings:pv" : "energy", "sun", "Sonnenstrom", `${big(h.pv.surplus ? `${Math.round(h.pv.surplus)} W` : "0 W", "Überschuss gerade")}<div class="sub">${h.pv.running && h.pv.running.length ? `<b class="heat">nutzt: ${h.pv.running.map((c) => (c === "rod" ? "Heizstab" : "Klimaanlage")).join(", ")}</b>` : esc(h.pv.blocked || "nichts zu tun")}</div>`) : "",
+    ].filter(Boolean);
+    const fp = this._floorplanData();
+    const fl = fp.floors.find((f) => f.id === this.st.ovFloor) || fp.floors.find((f) => f.id === "erdgeschoss") || fp.floors[0];
+    return `<div class="card ovhero ovm-${mood.cls}">
+        <div class="ovh-l"><div class="ovh-greet">${this.greeting()}!</div>
+          <div class="ovh-mood">${mood.t}</div>
+          <div class="ovh-meta">${now.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" })} · ${pres}${h.season_active === false ? " · Heizpause" : ""}</div></div>
+        <div class="ovh-r">
+          <div><div class="ovh-k">Draußen</div><div class="ovh-v">${h.outdoor_temp != null ? deg(h.outdoor_temp) : "–"}</div></div>
+          <div><div class="ovh-k">Drinnen</div><div class="ovh-v">${h.avg_temperature != null ? deg(h.avg_temperature) : "–"}</div></div>
+          ${b.found && b.online ? `<div><div class="ovh-k">Kessel</div><div class="ovh-v">${b.kessel_ist != null ? Math.round(b.kessel_ist) + "°" : "–"}${b.burner ? ` ${icon("flame", 18)}` : ""}</div></div>` : ""}
+        </div></div>
+      ${nNotes ? `<div class="section" style="margin-top:16px">Hinweise</div>${notesHtml}` : ""}
+      <div class="ovgrid">${tiles.join("")}</div>
+      ${fl ? `<div class="card" style="margin-top:14px"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="h2" style="flex:1">Grundriss</span>
+        ${fp.floors.map((f) => `<button class="pill ${f === fl ? "on" : ""}" data-act="ovfloor" data-floor="${esc(f.id)}">${esc(f.name)}</button>`).join("")}
+        <button class="pill" data-act="nav" data-view="plan">Ganzer Grundriss ›</button></div>
+        <div class="syswrap">${this._planSvg(fl, true)}</div></div>` : ""}`;
+  }
+
+  /* -------------------------------------------------------------- Grundriss */
+  _floorplanData() {
+    const fp = this.config.settings.floorplan;
+    if (fp && Array.isArray(fp.floors) && fp.floors.length) return { custom: true, floors: fp.floors };
+    // ohne gezeichneten Grundriss: Räume je Etage als Kacheln
+    const h = this.status.house || {}; const ids = Object.keys(this.config.rooms);
+    const floors = (h.floors || []).filter((f) => f.rooms.some((r) => ids.includes(r)));
+    const groups = floors.length ? floors.map((f) => ({ id: f.floor_id || "x", name: f.name, rooms: f.rooms.filter((r) => ids.includes(r)) }))
+      : [{ id: "alle", name: "Alle Räume", rooms: ids }];
+    return { custom: false, floors: groups.map((g) => ({ id: g.id, name: g.name, rooms: g.rooms.map((id, i) => {
+      const x = (i % 4) * 160, y = Math.floor(i / 4) * 120;
+      return { area: id, poly: [[x, y], [x + 160, y], [x + 160, y + 120], [x, y + 120]], radiators: [[x + 80, y + 110, "h"]] };
+    }) })) };
+  }
+
+  _planSvg(fl, compact = false) {
+    const h = this.status.house || {}; const b = h.boiler || {}; const e = h.energy || {};
+    const pts = fl.rooms.flatMap((r) => r.poly);
+    const minx = Math.min(...pts.map((p) => p[0])), maxx = Math.max(...pts.map((p) => p[0]));
+    const miny = Math.min(...pts.map((p) => p[1])), maxy = Math.max(...pts.map((p) => p[1]));
+    const pad = 46;
+    const vb = [minx - pad, miny - 20, maxx - minx + 2 * pad, maxy - miny + 40];
+    const box = (poly) => { const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; };
+    const acByRoom = {};
+    for (const u of ((h.ac || {}).units || [])) for (const r of (u.rooms || [])) acByRoom[r] = u;
+    const fs = Math.max(11, Math.min(16, (maxx - minx) / 42));
+    const roomsSvg = fl.rooms.map((r, i) => {
+      const [x0, y0, x1, y1] = box(r.poly); const cx = r.label_at ? r.label_at[0] : (x0 + x1) / 2, cy = r.label_at ? r.label_at[1] : (y0 + y1) / 2;
+      const poly = r.poly.map((p) => p.join(",")).join(" ");
+      const s = r.area ? this.rs(r.area) : null; const cur = s && s.current_temperature;
+      const name = r.label || (r.area ? this.area(r.area).name : "");
+      const small = x1 - x0 < 100 || y1 - y0 < 60;
+      const t1 = (v) => `${Number(v).toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}°`;
+      let inner = "", act = "";
+      if (r.area) {
+        act = `data-act="open" data-room="${esc(r.area)}" style="cursor:pointer"`;
+        const heat = s && s.heating, win = s && s.window_open;
+        const clip = `fpc-${(fl.id || "f").replace(/[^a-z0-9]/gi, "")}-${i}${compact ? "s" : ""}`;
+        inner = `<clipPath id="${clip}"><polygon points="${poly}"/></clipPath><polygon points="${poly}" fill="${cur != null ? tempColor(cur) : "#d9dde2"}" opacity=".42"/>
+          ${win ? `<polygon points="${poly}" fill="none" stroke="#2b9af9" stroke-width="14" stroke-dasharray="10 7" class="fpwin" clip-path="url(#${clip})"/>` : ""}
+          ${heat ? `<polygon points="${poly}" fill="none" stroke="#ff7a1a" stroke-width="12" class="fpheat" clip-path="url(#${clip})"/>` : ""}
+          <text x="${cx}" y="${cy - (small ? 4 : 14)}" text-anchor="middle" class="fpname" style="font-size:${small ? fs * 0.75 : fs}px">${esc(name)}</text>
+          <text x="${cx}" y="${cy + (small ? 12 : 12)}" text-anchor="middle" class="fptemp" style="font-size:${small ? fs * 0.95 : fs * 1.6}px">${cur != null ? t1(cur) : "–"}</text>
+          ${!small && s ? `<text x="${cx}" y="${cy + 12 + fs * 1.15}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px">${s.target != null && s.hvac !== "off" ? `Ziel ${t1(s.target)}` : "aus"}${s.current_humidity != null ? ` · ${Math.round(s.current_humidity)} %` : ""}</text>` : ""}
+          ${!small && (heat || win) ? `<text x="${cx}" y="${cy + 12 + fs * 2.2}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px;font-weight:600;fill:${win ? "#1e88e5" : "#e8590c"}">${win ? "Fenster offen" : "heizt"}</text>` : ""}`;
+      } else {
+        const kind = r.kind;
+        if (kind === "boiler") act = `data-act="nav" data-view="system" style="cursor:pointer"`;
+        if (kind === "tank") act = `data-act="nav" data-view="energy" style="cursor:pointer"`;
+        const extra = kind === "boiler" && b.found ? `<text x="${cx}" y="${cy + 14}" text-anchor="middle" class="fptemp" style="font-size:${fs * 1.2}px">${b.kessel_ist != null ? `Kessel ${Math.round(b.kessel_ist)}°` : ""}</text>
+            <text x="${cx}" y="${cy + 14 + fs * 1.1}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px;${b.burner ? "fill:#e8590c;font-weight:600" : ""}">${b.online ? (b.burner ? "Brenner läuft" : "Brenner aus") : "keine Daten"}${h.storage && h.storage.wood_on ? " · Holz brennt" : ""}</text>`
+          : kind === "tank" && e.level != null ? `<text x="${cx}" y="${cy + 14}" text-anchor="middle" class="fptemp" style="font-size:${fs * 1.2}px">${Math.round(e.level).toLocaleString("de-DE")} l</text>
+            <text x="${cx}" y="${cy + 14 + fs * 1.1}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px">Heizöl${e.reach_days ? ` · ~${e.reach_days} Tage` : ""}</text>` : "";
+        inner = `<polygon points="${poly}" fill="url(#fpHatch)"/><text x="${cx}" y="${cy - (extra ? 8 : 0)}" text-anchor="middle" class="fpname fpunheated" style="font-size:${fs * 0.85}px">${esc(name)}</text>${extra}`;
+      }
+      // Heizkörper
+      const rad = (r.radiators || []).map(([rx, ry, dir, len]) => {
+        const L = len || 44, heat = s && s.heating; const col = heat ? "#ff7a1a" : "#b9bfc6";
+        const fins = Array.from({ length: Math.round(L / 6) }, (_, k) => dir === "v"
+          ? `<line x1="${rx - 5}" y1="${ry - L / 2 + 3 + k * 6}" x2="${rx + 5}" y2="${ry - L / 2 + 3 + k * 6}" stroke="#fff" stroke-width="1.2" opacity=".7"/>`
+          : `<line x1="${rx - L / 2 + 3 + k * 6}" y1="${ry - 5}" x2="${rx - L / 2 + 3 + k * 6}" y2="${ry + 5}" stroke="#fff" stroke-width="1.2" opacity=".7"/>`).join("");
+        const body = dir === "v" ? `<rect x="${rx - 6}" y="${ry - L / 2}" width="12" height="${L}" rx="3" fill="${col}"/>` : `<rect x="${rx - L / 2}" y="${ry - 6}" width="${L}" height="12" rx="3" fill="${col}"/>`;
+        const waves = heat ? [0, 1, 2].map((k) => dir === "v"
+          ? `<path d="M${rx + (rx > cx ? -12 : 12)} ${ry - 10 + k * 10} q ${rx > cx ? -5 : 5} -3 0 -6" stroke="#ff9a4a" stroke-width="2" fill="none" class="fpwave" style="animation-delay:${k * 0.3}s"/>`
+          : `<path d="M${rx - 12 + k * 12} ${ry + (ry > cy ? -12 : 12)} c -4 ${ry > cy ? -4 : 4} 4 ${ry > cy ? -8 : 8} 0 ${ry > cy ? -12 : 12}" stroke="#ff9a4a" stroke-width="2" fill="none" class="fpwave" style="animation-delay:${k * 0.3}s"/>`).join("") : "";
+        return `${body}${fins}${waves}`; }).join("");
+      // Klimaanlage an der oberen Wand
+      const u = r.area && acByRoom[r.area];
+      const ac = u ? (() => { const ax = r.ac_at ? r.ac_at[0] : cx, ay = r.ac_at ? r.ac_at[1] : y0 + 14; const run = !!u.reason && !["manual", "foreign"].includes(u.reason);
+        const col = u.mode === "cool" ? "#2b9af9" : run ? "#ff7a1a" : "#9aa1a9";
+        return `<rect x="${ax - 30}" y="${ay - 8}" width="60" height="16" rx="5" fill="#fff" stroke="${col}" stroke-width="2"/><line x1="${ax - 22}" y1="${ay + 3}" x2="${ax + 22}" y2="${ay + 3}" stroke="${col}" stroke-width="2"/>
+          ${run ? `<path d="M${ax - 14} ${ay + 12} l0 8 M${ax} ${ay + 12} l0 10 M${ax + 14} ${ay + 12} l0 8" stroke="${col}" stroke-width="2" class="fpwave"/>` : ""}
+          <text x="${ax + 36}" y="${ay + 4}" class="fpsub" style="font-size:${fs * 0.72}px">${u.power_now ? `${Math.round(u.power_now)} W` : run ? "läuft" : "aus"}</text>`; })() : "";
+      return `<g ${act}>${inner}${rad}${ac}</g>`;
+    }).join("");
+    const walls = fl.rooms.map((r) => `<polygon points="${r.poly.map((p) => p.join(",")).join(" ")}" fill="none" stroke="var(--ink)" stroke-width="${this._floorplanData().custom ? 4 : 2}" stroke-linejoin="round" opacity=".8"/>`).join("");
+    const extras = (fl.extras || []).map((x) => x.type === "stairs"
+      ? `<g opacity=".55"><rect x="${x.x}" y="${x.y}" width="${x.w}" height="${x.h}" fill="none" stroke="var(--ink)" stroke-width="1.5"/>${Array.from({ length: 7 }, (_, k) => `<line x1="${x.x}" y1="${x.y + (k + 1) * x.h / 8}" x2="${x.x + x.w}" y2="${x.y + (k + 1) * x.h / 8}" stroke="var(--ink)" stroke-width="1"/>`).join("")}<text x="${x.x + x.w / 2}" y="${x.y + x.h + 13}" text-anchor="middle" class="fpsub" style="font-size:10px">Stiege</text></g>`
+      : x.type === "chimney" ? `<g><rect x="${x.x - 14}" y="${x.y - 26}" width="28" height="52" rx="3" fill="#8d949c"/><circle cx="${x.x}" cy="${x.y - 11}" r="7" fill="#3a3d41"/><circle cx="${x.x}" cy="${x.y + 11}" r="7" fill="#3a3d41"/></g>`
+      : x.type === "slope" ? `<rect x="${x.x}" y="${x.y}" width="${x.w}" height="${x.h}" fill="url(#fpSlope)"/>`
+      : x.type === "door" ? `<line x1="${x.x1}" y1="${x.y1}" x2="${x.x2}" y2="${x.y2}" stroke="var(--card)" stroke-width="6"/>` : "").join("");
+    return `<svg viewBox="${vb.join(" ")}" class="fpimg ${compact ? "fpsmall" : ""}" role="img" aria-label="Grundriss ${esc(fl.name)}">
+      <defs><pattern id="fpHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="var(--card2)"/><line x1="0" y1="0" x2="0" y2="8" stroke="var(--line)" stroke-width="3"/></pattern>
+        <pattern id="fpSlope" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="6" stroke="#9aa1a9" stroke-width="1.2" opacity=".5"/></pattern></defs>
+      ${roomsSvg}${extras}${walls}
+    </svg>`;
+  }
+
+  _planPage() {
+    const fp = this._floorplanData();
+    return `<div id="plan-live">${this._planLive()}</div>
+      ${this.isAdmin ? `<div class="card"><span class="h2">Grundriss einrichten</span>
+        <p class="sub">${fp.custom ? "Dein gezeichneter Grundriss ist hinterlegt." : "Noch kein gezeichneter Grundriss – die Räume erscheinen als Kacheln je Etage."} Der Grundriss wird nur in deinem Home Assistant gespeichert, nicht im öffentlichen SmartHeat-Code.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          <label class="btn">Grundriss-Datei laden (.json)<input type="file" accept=".json,application/json" data-act="fpimport" style="display:none"></label>
+          ${fp.custom ? `<button class="btn ghost" data-act="fpexport">Datei sichern</button><button class="btn ghost" data-act="fpclear">Entfernen</button>` : ""}
+        </div></div>` : ""}`;
+  }
+
+  _planLive() {
+    const fp = this._floorplanData();
+    const legend = `<div class="fplegend"><span><i style="background:${tempColor(17)}"></i>kühl</span><span><i style="background:${tempColor(20)}"></i>angenehm</span><span><i style="background:${tempColor(23)}"></i>warm</span>
+      <span><i style="background:#ff7a1a"></i>Heizkörper heizt</span><span><i style="border:2px dashed #2b9af9;background:none"></i>Fenster offen</span><span><i class="fphatch"></i>unbeheizt</span></div>`;
+    return `${legend}${fp.floors.map((f) => `<div class="card"><span class="h2">${esc(f.name)}</span><div class="syswrap">${this._planSvg(f)}</div></div>`).join("")}
+      <p class="hint">Auf einen Raum tippen öffnet ihn. Farbe = Raumtemperatur.</p>`;
+  }
+
+  _systemExtra(b) {
+    if (!b.found) return "";
+    const v = (x, u = "°C", d = 1) => (x == null ? "–" : `${Number(x).toLocaleString("de-DE", { maximumFractionDigits: d })}${u ? " " + u : ""}`);
+    const wwDiff = b.ww_soll != null && b.ww_soll_bm8 != null && Math.abs(b.ww_soll - b.ww_soll_bm8) >= 2;
+    return `<div class="card"><span class="h2">Regler-Einstellungen &amp; Zähler</span>
+      <p class="sub">Direkt aus dem Bedienmodul (BM8) und dem Kesselregler (E6) gelesen – SmartHeat verstellt nichts.</p>
+      <div class="kv" style="margin-top:10px">
+        <div><div class="k">Heizkurve</div><div class="v">${v(b.heizkurve, "", 2)}</div></div>
+        <div><div class="k">Heizgrenze Tag / Nacht</div><div class="v">${v(b.heizgrenze_tag, "°")} / ${v(b.heizgrenze_nacht, "°")}</div><div class="sub">darüber bleibt der Heizkreis aus</div></div>
+        <div><div class="k">Raum-Soll / Absenkung (BM8)</div><div class="v">${v(b.raum_soll_1, "°")} / ${v(b.raum_soll_absenk, "°")}</div></div>
+        <div><div class="k">Warmwasser-Soll</div><div class="v">${v(b.ww_soll, "°")}</div><div class="sub">${b.ww_soll_bm8 != null ? `am Bedienmodul ${v(b.ww_soll_bm8, "°")}${wwDiff ? " – <b class='warnc'>Kesselregler nimmt einen anderen Wert</b>" : ""}` : ""}</div></div>
+        <div><div class="k">Kessel-Anforderung Heizkreis</div><div class="v">${v(b.kessel_anforderung)}</div><div class="sub">Vorlauf-Soll + Abstand</div></div>
+        <div><div class="k">Fühler 0x17 (Regler)</div><div class="v">${v(b.e6_fuehler_17)}</div><div class="sub">noch unklar – vermutlich Rücklauf</div></div>
+        <div><div class="k">Brenner gesamt</div><div class="v">${b.brenner_laufzeit != null ? `${Math.round(b.brenner_laufzeit).toLocaleString("de-DE")} h` : "–"}</div><div class="sub">${b.brenner_starts != null ? `${Math.round(b.brenner_starts).toLocaleString("de-DE")} Starts` : ""} · seit Start des CAN-Dienstes</div></div>
+        <div><div class="k">Öl gesamt (Brenner)</div><div class="v">${b.oel != null ? `${num(b.oel)} l` : "–"}</div><div class="sub">seit Start des CAN-Dienstes</div></div>
+        <div><div class="k">Uhr der Heizung</div><div class="v">${b.uhr_abweichung == null ? "–" : Math.abs(b.uhr_abweichung) < 2 ? "stimmt" : `${b.uhr_abweichung > 0 ? "+" : ""}${Math.round(b.uhr_abweichung)} min`}</div><div class="sub">${b.uhr_abweichung != null && Math.abs(b.uhr_abweichung) >= 5 ? "<b class='warnc'>am Bedienmodul stellen – sonst verschieben sich die Heizzeiten</b>" : "Abweichung zur Home-Assistant-Zeit"}</div></div>
+      </div></div>`;
+  }
+
   /* -------------------------------------------------------------- Heizsystem (Zeichnung) */
-  _system() {
+  _system() { return `<div id="sys-live">${this._systemLive()}</div>`; }
+
+  _systemLive() {
     const h = this.status.house || {}; const b = h.boiler || {}; const sto = h.storage || {}; const e = h.energy || {};
     const s = this.config.settings;
     const T = (v, dec = 0) => (v == null || isNaN(v) ? "–" : `${Number(v).toLocaleString("de-DE", { maximumFractionDigits: dec, minimumFractionDigits: dec })}°`);
@@ -1797,6 +2024,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         <p class="hint" style="margin-top:10px">Auf dem Handy seitlich wischen. Leitungsfarbe = Wassertemperatur. Bewegte Linien: Hier fließt gerade Wasser (Pumpe, Brenner oder Holzofen an). Werte direkt vom Kessel (CAN-Bus) und von den Speicherfühlern.</p>
       </div>
       ${b.found ? this._boilerCard(b) : ""}
+      ${this._systemExtra(b)}
     </div>`;
   }
 
@@ -2189,6 +2417,19 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "delroom": if (!confirm("Diesen Raum wirklich aus SmartHeat entfernen?")) break;
           await this.ws("smartheat/room/delete", { area_id: this.st.room }); delete this.config.rooms[this.st.room]; delete this.status.rooms[this.st.room];
           this.dirty = false; this.go("home"); break;
+        case "ovfloor": this.st.ovFloor = el.dataset.floor; this._live(); break;
+        case "fpimport": { const f = el.files && el.files[0]; if (!f) break;
+          try { const data = JSON.parse(await f.text());
+            if (!data || !Array.isArray(data.floors) || !data.floors.length) throw new Error("keine Etagen in der Datei");
+            const unknown = data.floors.flatMap((fl) => fl.rooms.filter((r) => r.area && !this.config.rooms[r.area]).map((r) => r.area));
+            this.config.settings = await this.ws("smartheat/settings/save", { settings: { floorplan: data } });
+            this.render(); this.toast(unknown.length ? `Grundriss geladen – unbekannte Räume: ${unknown.join(", ")}` : "Grundriss geladen");
+          } catch (err) { this.toast(`Datei passt nicht: ${err.message || err}`); }
+          break; }
+        case "fpexport": { const blob = new Blob([JSON.stringify(this.config.settings.floorplan, null, 1)], { type: "application/json" });
+          const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "smartheat-grundriss.json"; a.click(); break; }
+        case "fpclear": if (!confirm("Gezeichneten Grundriss entfernen?")) break;
+          this.config.settings = await this.ws("smartheat/settings/save", { settings: { floorplan: {} } }); this.render(); break;
         case "ncrit": { const c = new Set(this.config.settings.notify_critical || []);
           el.checked ? c.add(el.dataset.ev) : c.delete(el.dataset.ev);
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { notify_critical: [...c] } });

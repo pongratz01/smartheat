@@ -536,6 +536,7 @@ class RoomController:
             away_temp=float(self.settings["away_temp"]),
             season_off=not self.manager.season_active(),
             exercise=self.manager.exercise_active(now) and bool(self.thermostat_ids),
+            bleed=self.manager.bleed_active(now) and bool(self.thermostat_ids),
             exercise_temp=35.0,
             pv_reduce=float(self.settings["pv_trv_reduce"]) if ac_why else 0.0,
             pv_reduce_reason=ac_why or "pv",

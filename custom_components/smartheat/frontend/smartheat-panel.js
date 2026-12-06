@@ -509,7 +509,8 @@ class SmartHeatPanel extends HTMLElement {
         return { ico: cheap ? "flame" : "sun", cls: "heat", say: cheap ? `${u.name || "Klimaanlage"} heizt – günstiger als Öl` : `Sonnenstrom heizt mit der ${u.name || "Klimaanlage"}`, sub: `Heizkörper solange auf ${deg(s.target)}` }; }
       case "season_off": if (s.ac_unit && s.ac_unit.mode === "cool") return { ico: "snow", cls: "cool", say: `${s.ac_unit.name} kühlt auf ${deg(s.ac_unit.target)}`, sub: s.ac_unit.reason === "cool_pv" ? "Mit Sonnenstrom – auch wenn niemand da ist" : "Heizpause – außerhalb der Heizsaison" };
         return { ico: "pause", cls: "", say: "Heizpause – außerhalb der Heizsaison", sub: "Fenster werden ignoriert, Lüftungs- und Schimmelhinweise bleiben aktiv" };
-      case "exercise": return { ico: "rise", cls: "heat", say: "Ventilschutz läuft", sub: "Das Ventil öffnet kurz ganz und schließt dann wieder" };
+      case "exercise": if (this.status?.house?.exercise_reason === "bleed") return { ico: "rise", cls: "heat", say: "Entlüften – Ventil ganz offen", sub: `Bis ${hhmm(this.status.house.exercise_until)} Uhr, danach wieder nach Heizplan` };
+        return { ico: "rise", cls: "heat", say: "Ventilschutz läuft", sub: "Das Ventil öffnet kurz ganz und schließt dann wieder" };
       case "summer": if (s.ac_unit && s.ac_unit.mode === "cool") return { ico: "snow", cls: "cool", say: `${s.ac_unit.name} kühlt auf ${deg(s.ac_unit.target)}`, sub: "Sommerpause – die Heizung ist aus" };
         return { ico: "sun", cls: "warnc", say: "Sommerpause – draußen ist es warm genug", sub: "Heizt wieder, wenn es kühler wird" };
       case "override": if (s.override && s.override.boost) return { ico: "flame", cls: "heat", say: `Boost auf ${deg(s.target)}`, sub: `Bis ${until} Uhr, dann wieder nach Plan` };
@@ -645,7 +646,7 @@ class SmartHeatPanel extends HTMLElement {
         foreign: "läuft, aber nicht von SmartHeat gestartet – bleibt unangetastet" }[x.reason];
       const parts = [];
       if (x.avg != null) parts.push(`Räume im Schnitt ${deg(x.avg)}${x.avg_target != null ? `, Ziel ${deg(x.avg_target)}` : ""}`);
-      parts.push(what ? `<b>${what}</b>` : x.quiet ? `Nachtruhe – heizt frühestens ab ${x.heat_from || "morgen früh"} Uhr wieder` : x.waiting ? "kurze Pause nach dem letzten Lauf" : "aus – gerade nicht nötig");
+      parts.push(what ? `<b>${what}</b>` : x.wood ? "Holzofen heizt – die Klimaanlage bleibt aus (Holz ist günstiger)" : x.quiet ? `Nachtruhe – heizt frühestens ab ${x.heat_from || "morgen früh"} Uhr wieder` : x.waiting ? "kurze Pause nach dem letzten Lauf" : "aus – gerade nicht nötig");
       if (x.finishing) parts.push("läuft noch bis zur Mindestlaufzeit");
       if (x.setpoint != null && ["pv", "cheaper", "support", "cool", "cool_pv"].includes(x.reason)) parts.push(`an der Anlage ${deg(x.setpoint)} eingestellt${x.ac_current != null ? ` (ihr eigener Fühler misst ${deg(x.ac_current)})` : ""}`);
       if (x.window) parts.push("Fenster offen");
@@ -700,6 +701,7 @@ class SmartHeatPanel extends HTMLElement {
         <span class="checks" style="margin:0;display:grid;grid-template-columns:auto auto;gap:6px 12px;align-items:center">${["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((d, i) => { const w = (s.ac_heat_times || {})[d] || { from: "07:30", until: "21:00" };
           return `<span>${["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"][i]}</span><span><input type="time" data-act="acht" data-day="${d}" data-k="from" value="${w.from}"> – <input type="time" data-act="acht" data-day="${d}" data-k="until" value="${w.until}"></span>`; }).join("")}
           <span></span><span><button class="pill" data-act="achtcopy">Montag für Mo–Fr übernehmen</button></span></span>
+        ${sw("ac_wood_block", "Aus, solange der Holzofen heizt", "Die Wärme vom Holzofen kostet nichts – die Klimaanlagen heizen dann nicht dazu (auch nicht mit Sonnenstrom). Kühlen bleibt erlaubt.")}
         ${n("ac_min_outdoor", "Nicht heizen unter", "Darunter arbeitet die Klimaanlage kaum noch wirtschaftlich", "°C draußen", 'step="1" min="-25" max="10"')}
         ${n("power_price", "Strompreis", "", "€/kWh", 'step="0.01" min="0" max="2"')}
         <span class="lbl">Strompreis aus Sensor<small>Optional, z. B. bei dynamischem Tarif</small></span><select data-act="gset" data-k="power_price_entity"><option value="">keiner</option>${Object.keys(this.hass.states).filter((e) => e.startsWith("sensor.")).sort().map((e) => `<option value="${esc(e)}" ${s.power_price_entity === e ? "selected" : ""}>${esc(this.name(e))}</option>`).join("")}</select>
@@ -854,13 +856,15 @@ class SmartHeatPanel extends HTMLElement {
     if (h.tado && h.tado.limited && !h.tado.auto_assist) notes.push(["warn", "alert", "Tado: Tageslimit fast erreicht", `SmartHeat hat heute ${h.tado.writes_today} von ${h.tado.budget} Befehlen an Tado geschickt und spart jetzt kleine Korrekturen ein.`]);
     if (h.season_advice === "start") notes.push(["warn", "flame", "Heizsaison einschalten?", "Die nächsten Tage werden kalt, die Heizsaison ist aber noch aus.", null, "seasonon"]);
     if (h.season_advice === "stop") notes.push(["sage", "sun", "Heizsaison beenden?", "Die nächsten Tage werden warm – die Heizung wird wohl nicht mehr gebraucht.", null, "seasonoff"]);
-    if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
+    if (h.exercise_active && h.exercise_reason === "bleed") notes.push(["blue", "rise", `Entlüften läuft – alle Ventile ganz offen bis ${hhmm(h.exercise_until)} Uhr`, "Jetzt kannst du die Heizkörper entlüften. Danach heizen alle Räume wieder nach Plan.", null, "bleedstop"]);
+    else if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
     if (h.summer_active) notes.push(["sage", "sun", "Sommerpause aktiv", `Draußen im Schnitt ${deg(h.outdoor_avg)} – die Heizung bleibt aus.`, null]);
     if (!notes.length) return "";
     return `<div class="notes">${notes.map(([cls, ic, t, d, id, btn]) => `<div class="note n-${cls}" ${id ? `data-act="open" data-room="${esc(id)}" data-tab="${ic === "window" || t.includes("Schimmel") ? "climate" : t.includes("übernimmt") || t.includes("Batterie") || t.includes("erreichbar") || t.includes("übertragen") || t.includes("prüfen") ? "setup" : "plan"}"` : ""}>
       <span class="ico">${icon(ic)}</span><div style="flex:1"><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>
       ${btn === "suggest" ? `<button class="btn ghost" data-act="nav" data-view="settings" data-stab="times">Ansehen</button>` : ""}
       ${btn && btn.startsWith("usesensor:") && this.isAdmin ? `<button class="btn" data-act="usesensor" data-room="${esc(id)}" data-how="${btn.split(":")[1]}" data-e="${esc(btn.split(":").slice(2).join(":"))}">${btn.split(":")[1] === "external" ? "Raumtemperatur senden" : "Korrektur anpassen"}</button>` : ""}
+      ${btn === "bleedstop" ? `<button class="btn ghost" data-act="bleed" data-stop="1">Beenden</button>` : ""}
       ${btn === "seasonon" && this.isAdmin ? `<button class="btn" data-act="seasonon">Einschalten</button>` : ""}
       ${btn === "seasonoff" && this.isAdmin ? `<button class="btn ghost" data-act="seasonoff">Ausschalten</button>` : ""}
       ${btn === "vacend" && this.isAdmin ? `<button class="btn ghost" data-act="vacend">Urlaub beenden</button>` : ""}
@@ -1528,6 +1532,14 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           ${s.season_hint ? `${n("season_start_below", "Einschalten vorschlagen unter", "Mittel der nächsten 3 Tage", "°C", 'step="0.5" min="5" max="18"')}${n("season_stop_above", "Ausschalten vorschlagen über", "Mittel der nächsten 3 Tage", "°C", 'step="0.5" min="10" max="25"')}` : ""}` : ""}
       </div>
       ${this._outlookStrip()}
+      </div>
+
+      <div class="card"><span class="h2">Heizkörper entlüften</span>
+      <p class="hint">Öffnet alle Heizkörperventile ganz – auch in ausgeschalteten Räumen –, damit du die Heizkörper entlüften kannst. Danach heizt jeder Raum wieder nach seinem Plan. Auch als Schalter „Heizkörper entlüften“ in Home Assistant.</p>
+      <div class="rows">${n("bleed_minutes", "Ventile offen halten", "", "Minuten", 'min="5" max="60" step="5"')}</div>
+      <p class="hint" style="margin-top:12px">Zuletzt: ${dt(h.bleed_last)}</p>
+      ${h.exercise_active && h.exercise_reason === "bleed" ? `<button class="btn ghost" data-act="bleed" data-stop="1">Läuft bis ${hhmm(h.exercise_until)} Uhr – beenden</button>`
+        : `<button class="btn" data-act="bleed" ${h.exercise_active ? "disabled" : ""}>Jetzt alle Ventile öffnen</button>`}
       </div>
 
       <div class="card"><span class="h2">Ventilschutz</span>
@@ -2443,6 +2455,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         case "rbool": this.change((x) => { x[el.dataset.k] = el.checked; }); break;
         case "reportpreview": { const r = await this.ws("smartheat/report_preview"); const box = this.shadowRoot.getElementById("report-preview"); box.textContent = r.text; box.style.display = "block"; break; }
         case "exercise": this.status.house = await this.ws("smartheat/valve_exercise"); this.render(); this.toast("Ventilschutz gestartet."); break;
+        case "bleed": { const stop = !!el.dataset.stop; this.status.house = await this.ws("smartheat/bleed", { stop }); this.render();
+          this.toast(stop ? "Entlüften beendet – alle Räume heizen wieder nach Plan." : `Alle Ventile sind jetzt ${this.config.settings.bleed_minutes || 15} Minuten ganz offen.`); break; }
         case "profadd": { const v = this.shadowRoot.getElementById("newprof").value.trim(); if (!v) break;
           this.config.settings = await this.ws("smartheat/settings/save", { settings: { profiles: [...(this.config.settings.profiles || ["Normal"]), v] } }); this.render(); this.toast(`Profil „${v}“ angelegt`); break; }
         case "profdel": { if (!confirm(`Profil „${el.dataset.p}“ löschen? Die Heizzeiten dafür bleiben in den Räumen gespeichert, werden aber nicht mehr verwendet.`)) break;

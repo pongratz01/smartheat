@@ -423,6 +423,22 @@ async def test_season_exercise_free_day(hass, setup, freezer):
     await hass.async_block_till_done()
     assert room.decision.reason == "season_off" and hass.states.get("climate.bad_trv").state == "off"
     assert mgr.house_status()["exercise_last"] and mgr.house_status()["exercise_next"]
+    # bleeding: all valves fully open for 15 min – also in a room switched off – and can be stopped early
+    last = mgr.house_status()["exercise_last"]
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.smartheat_house_bleed"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.smartheat_house_bleed").state == "on"
+    assert room.decision.reason == "exercise" and hass.states.get("climate.bad_trv").attributes["temperature"] == 35
+    assert mgr.house_status()["exercise_reason"] == "bleed" and mgr.house_status()["exercise_last"] == last
+    freezer.tick(timedelta(minutes=10))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert room.decision.reason == "exercise"                                   # still open after 10 min
+    await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.smartheat_house_bleed"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.smartheat_house_bleed").state == "off"
+    assert room.decision.reason == "season_off" and hass.states.get("climate.bad_trv").state == "off"
+    assert mgr.house_status()["bleed_last"]
 
 
 async def test_sensor_health_and_no_heat(hass, setup, freezer):
@@ -1387,6 +1403,18 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     await mgr.async_save_settings({"ac_heat_times": {**mgr.store.settings["ac_heat_times"], day_key: {"from": "07:30", "until": "23:59"}}})
     await tick(2)
     assert ac["state"] == "heat" and room.decision.reason == "ac"                # window open again
+    # wood stove heats: its heat costs nothing -> AC off at once (even inside the minimum run time)
+    hass.states.async_set("sensor.holzofen_vl", "62", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    await mgr.async_save_settings({"wood_entity": "sensor.holzofen_vl"})
+    await tick(2)
+    assert ac["state"] == "off" and room.decision.reason != "ac" and room.decision.temp == 21
+    u = next(x for x in mgr.ac.status()["units"] if x["id"] == "u1")
+    assert u["wood"] is True and u["reason"] is None
+    await tick(25)
+    assert ac["state"] == "off"                                                  # stays off while the stove runs
+    hass.states.async_set("sensor.holzofen_vl", "30", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    await tick(2)
+    assert ac["state"] == "heat" and room.decision.reason == "ac"                # stove out: cheaper heat again
     # somebody changes the AC by hand -> SmartHeat keeps out for 3 h
     ac["temperature"] = 18
     ac_state()
@@ -1408,7 +1436,7 @@ async def test_ac_unit_support_cheaper_cool_manual(hass, setup, freezer):
     await tick(2)
     assert ac["state"] == "off"                                                  # window: off at once
     days = mgr.house_status()["ac"]["today"]
-    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0 and days["commands"] <= 15   # +3: night stop and restart
+    assert days.get("heat", 0) > 0 and days.get("cool", 0) > 0 and days["commands"] <= 18   # +3: night stop and restart, +3: wood stove stop and restart
     # switched on with the remote: the beep is switched off as well
     hass.states.async_set("switch.klima_eg_signalton", "on")
     ac["state"] = "cool"

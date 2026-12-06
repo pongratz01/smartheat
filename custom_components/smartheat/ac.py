@@ -66,6 +66,7 @@ class UnitInputs:
     running: str | None = None        # what SmartHeat runs right now ("heat:support", "cool", …)
     pv_boost: float = 1.0
     heat_allowed_now: bool = True     # not at night (quiet hours for heating)
+    wood_on: bool = False             # wood stove runs: its heat costs nothing, the AC stays off
 
 
 @dataclass
@@ -81,7 +82,7 @@ def decide_unit(i: UnitInputs) -> UnitDecision:
         return off
     if i.heating_season:
         if i.avg_target is None or (i.outdoor is not None and i.outdoor < i.min_outdoor_heat) \
-                or not i.heat_allowed_now:
+                or not i.heat_allowed_now or i.wood_on:
             return off
         gap = i.avg_target - i.avg_cur
         run = i.running or ""

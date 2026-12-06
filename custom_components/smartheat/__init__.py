@@ -36,7 +36,7 @@ from .store import SmartHeatStore
 from .websocket import async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR, Platform.SWITCH]
 
 
 class SmartHeatManager:
@@ -485,22 +485,46 @@ class SmartHeatManager:
             return False
         return (now or dt_util.now()) < dt_util.parse_datetime(until)
 
+    def bleed_active(self, now: datetime | None = None) -> bool:
+        """Bleeding the radiators: all valves fully open, also in rooms switched off."""
+        return self.exercise_active(now) and self.store.runtime.get("exercise", {}).get("reason") == "bleed"
+
     async def async_start_exercise(self, reason: str = "auto") -> None:
         now = dt_util.now()
-        minutes = float(self.store.settings["valve_exercise_minutes"])
+        bleed = reason == "bleed"
+        minutes = float(self.store.settings["bleed_minutes" if bleed else "valve_exercise_minutes"])
+        prev = self.store.runtime.get("exercise", {})
         self.store.runtime["exercise"] = {
-            "until": (now + timedelta(minutes=minutes)).isoformat(), "last": now.isoformat(), "reason": reason,
+            "until": (now + timedelta(minutes=minutes)).isoformat(), "reason": reason,
+            # bleeding is not the monthly valve exercise: keep its date
+            "last": prev.get("last") if bleed else now.isoformat(),
+            **({"bleed_last": now.isoformat()} if bleed else {"bleed_last": prev.get("bleed_last")}),
         }
         self.store.async_delay_save_runtime()
-        self.async_fire_event("valve_exercise", None, minutes=minutes)
+        if bleed:
+            self.hass.bus.async_fire(f"{DOMAIN}_event", {"type": "bleed", "area_id": None, "minutes": minutes})
+        else:
+            self.async_fire_event("valve_exercise", None, minutes=minutes)
         for room in list(self.rooms.values()):
             await room.async_evaluate()
+        async_dispatcher_send(self.hass, SIGNAL_HOUSE)
 
         @callback
         def _done(_now) -> None:
             self.hass.async_create_task(self._tick(None))
 
         self._unsubs.append(async_call_later(self.hass, minutes * 60 + 5, _done))
+
+    async def async_stop_exercise(self) -> None:
+        """End the valve exercise / bleeding early: rooms go back to their plan."""
+        ex = self.store.runtime.get("exercise", {})
+        if not self.exercise_active():
+            return
+        ex["until"] = dt_util.now().isoformat()
+        self.store.async_delay_save_runtime()
+        for room in list(self.rooms.values()):
+            await room.async_evaluate()
+        async_dispatcher_send(self.hass, SIGNAL_HOUSE)
 
     def next_exercise(self, now: datetime | None = None) -> datetime | None:
         s = self.store.settings
@@ -829,6 +853,9 @@ class SmartHeatManager:
             "boiler": self.boiler.status(),
             "out_of_season": self.out_of_season(),
             "exercise_active": self.exercise_active(),
+            "exercise_reason": self.store.runtime.get("exercise", {}).get("reason") if self.exercise_active() else None,
+            "exercise_until": self.store.runtime.get("exercise", {}).get("until") if self.exercise_active() else None,
+            "bleed_last": self.store.runtime.get("exercise", {}).get("bleed_last"),
             "exercise_last": self.store.runtime.get("exercise", {}).get("last"),
             "exercise_next": (n.isoformat() if (n := self.next_exercise()) else None),
             "free_today": self.free_days.get(dt_util.now().date()),
@@ -1139,6 +1166,15 @@ def _register_services(hass: HomeAssistant) -> None:
         vol.Optional("end"): cv.datetime, vol.Optional("temperature"): vol.Coerce(float)}))
     hass.services.async_register(DOMAIN, "vacation_stop", vacation_stop, vol.Schema({}))
     hass.services.async_register(DOMAIN, "valve_exercise", valve_exercise, vol.Schema({}))
+
+    async def bleed(call):
+        m = hass.data[DOMAIN]["manager"]
+        if call.data.get("stop"):
+            await m.async_stop_exercise()
+        else:
+            await m.async_start_exercise("bleed")
+
+    hass.services.async_register(DOMAIN, "bleed", bleed, vol.Schema({vol.Optional("stop", default=False): cv.boolean}))
 
     async def guest_mode(call):
         await hass.data[DOMAIN]["manager"].async_set_guest(call.data.get("hours", -1))

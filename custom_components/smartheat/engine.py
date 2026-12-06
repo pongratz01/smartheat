@@ -62,6 +62,7 @@ class RoomInputs:
     away_temp: float = 17.0
     season_off: bool = False
     exercise: bool = False
+    bleed: bool = False               # bleeding: open fully even if the room is switched off
     exercise_temp: float = 30.0
     pv_reduce: float = 0.0          # AC heats (solar power or cheaper) -> radiators lower
     pv_reduce_reason: str = "pv"    # "pv" = solar power, "ac" = AC cheaper than oil
@@ -93,6 +94,8 @@ def preheat_minutes(current: float | None, target: float, rate: float | None, ma
 def decide(inp: RoomInputs, now: datetime) -> Decision:
     if not inp.enabled:
         return Decision(False, "heat", None, REASON_DISABLED)
+    if inp.bleed:
+        return Decision(True, "heat", inp.exercise_temp, REASON_EXERCISE)
     if inp.room_mode == "off":
         return Decision(True, "off", inp.frost_temp, REASON_ROOM_OFF)
     if inp.exercise:

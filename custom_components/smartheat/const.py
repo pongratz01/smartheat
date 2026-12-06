@@ -75,6 +75,7 @@ DEFAULT_SETTINGS = {
     "valve_exercise_day": 1,       # day of month
     "valve_exercise_time": "11:00",
     "valve_exercise_minutes": 5,
+    "bleed_minutes": 15,           # "Entlüften": all valves fully open
     # free days (public holidays, home office …)
     "free_day_entity": "",         # binary_sensor (workday: off = free day) or calendar.*
     "free_day_keywords": "",       # calendar: comma separated words, "" = all-day events
@@ -143,6 +144,7 @@ DEFAULT_SETTINGS = {
     "ac_cool_pv": True,            # with solar surplus also pre-cool when nobody is home
     "ac_cool_night": True,         # allow cooling 22–6 h
     # heating with the AC only in this window per weekday (nobody wants it running while asleep)
+    "ac_wood_block": True,         # wood stove running: ACs do not heat (wood is free)
     "ac_heat_times": {d: {"from": "07:30", "until": "21:00"} for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")},
     "ac_min_run": 30,              # minutes an AC started by SmartHeat runs at least
     "ac_min_pause": 20,            # minutes before SmartHeat starts it again

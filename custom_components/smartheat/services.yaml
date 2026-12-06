@@ -46,6 +46,11 @@ vacation_start:
           unit_of_measurement: "°C"
 vacation_stop:
 valve_exercise:
+bleed:
+  fields:
+    stop:
+      selector:
+        boolean:
 set_profile:
   fields:
     profile:

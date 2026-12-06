@@ -150,6 +150,9 @@ def test_season_exercise_and_free_day():
     assert d.reason == "override" and d.temp == 22.0
     d = decide(RoomInputs(**base, season_off=True, exercise=True), now)
     assert d.reason == "exercise" and d.hvac == "heat" and d.temp == 30.0
+    d = decide(RoomInputs(**{**base, "room_mode": "off"}, season_off=True, bleed=True), now)
+    assert d.reason == "exercise" and d.hvac == "heat"                    # bleeding opens rooms switched off too
+    assert decide(RoomInputs(**{**base, "room_mode": "off"}, season_off=True, exercise=True), now).reason == "room_off"
     # Monday as a holiday -> Sunday profile
     sched = default_schedule()
     sched["sun"] = [{"start": "00:00", "temp": 17}, {"start": "08:00", "temp": 22}]
@@ -368,6 +371,10 @@ def test_ac_decisions_and_costs():
     # solar first, with boost
     assert decide_unit(UnitInputs(**base, pv_on=True)).target == 22.0
     assert decide_unit(UnitInputs(**{**base, "avg_cur": 21.8}, pv_on=True)).mode is None
+    # wood stove running: no AC heating at all (wood is free), not even with solar
+    assert decide_unit(UnitInputs(**base, gap_long_enough=True, wood_on=True)).mode is None
+    assert decide_unit(UnitInputs(**base, pv_on=True, wood_on=True)).mode is None
+    assert decide_unit(UnitInputs(**{**base, "avg_cur": 20.6}, heat_mode="cheaper", cheaper=True, wood_on=True)).mode is None
     # too cold outside, window open
     assert decide_unit(UnitInputs(**base, gap_long_enough=True, outdoor=-20)).mode is None
     assert decide_unit(UnitInputs(**{**base, "window_open": True}, gap_long_enough=True)).mode is None

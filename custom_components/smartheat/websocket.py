@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.25.0"
+VERSION = "0.26.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -25,7 +25,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     for cmd in (
         ws_config, ws_candidates, ws_status, ws_subscribe, ws_save_room, ws_delete_room,
         ws_save_settings, ws_override, ws_preview_device, ws_push_device, ws_device_entities,
-        ws_notify_test, ws_exercise, ws_health, ws_report_preview, ws_notify_info,
+        ws_notify_test, ws_exercise, ws_bleed, ws_health, ws_report_preview, ws_notify_info,
         ws_suggestions, ws_suggestion_apply, ws_export, ws_import, ws_dismiss_drop,
         ws_guest, ws_cost_split,
     ):
@@ -376,6 +376,17 @@ async def ws_notify_test(hass, connection, msg):
 async def ws_exercise(hass, connection, msg):
     await _mgr(hass).async_start_exercise("manual")
     connection.send_result(msg["id"], _mgr(hass).house_status())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "smartheat/bleed", vol.Optional("stop", default=False): bool})
+@websocket_api.async_response
+async def ws_bleed(hass, connection, msg):
+    m = _mgr(hass)
+    if msg["stop"]:
+        await m.async_stop_exercise()
+    else:
+        await m.async_start_exercise("bleed")
+    connection.send_result(msg["id"], m.house_status())
 
 
 @websocket_api.websocket_command({vol.Required("type"): "smartheat/health"})

@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.26.0
+
+- Klimaanlagen heizen nicht, solange der Holzofen heizt – die Wärme vom Holz kostet nichts. Gilt für alle Heizarten (günstiger als Öl, Unterstützung, Sonnenstrom); eine laufende Klimaanlage geht sofort aus, auch innerhalb der Mindestlaufzeit. Kühlen bleibt erlaubt. Abschaltbar unter Einstellungen → Klimaanlagen.
+- Neu: Heizkörper entlüften. Ein Schalter „Heizkörper entlüften“ in Home Assistant (und ein Knopf unter Einstellungen → Heizzeiten & Saison) öffnet alle Ventile für 15 Minuten ganz – auch in ausgeschalteten Räumen. Vorzeitig beenden über den Schalter oder den Hinweis im Panel; danach heizt jeder Raum wieder nach Plan. Dauer einstellbar, Aktion `smartheat.bleed`.
+
 ## 0.25.0
 
 - Grundriss bearbeiten: Klimaanlagen lassen sich jetzt drehen (in 90°-Schritten, ein Pfeil zeigt die Blasrichtung), länger/kürzer machen und zurücksetzen – wie die Heizkörper.

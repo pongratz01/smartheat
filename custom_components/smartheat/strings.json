@@ -83,6 +83,11 @@
       "ventilate": {
         "name": "Ventilation recommended"
       }
+    },
+    "switch": {
+      "house_bleed": {
+        "name": "Bleed radiators"
+      }
     }
   },
   "services": {
@@ -161,6 +166,16 @@
         "hours": {
           "name": "Stunden",
           "description": "Wie lange (0 = aus, -1 = bis morgen 8 Uhr)."
+        }
+      }
+    },
+    "bleed": {
+      "name": "Bleed radiators",
+      "description": "Fully open all radiator valves (also in rooms switched off) for the set time, e.g. to bleed the radiators.",
+      "fields": {
+        "stop": {
+          "name": "Stop",
+          "description": "End bleeding early."
         }
       }
     }

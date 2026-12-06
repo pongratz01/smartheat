@@ -39,6 +39,7 @@ Unterstützt werden:
 - Anwesenheit mit Heimkehr-Erkennung (GPS/Ankunftszeit), Urlaub (geplant oder über eigenen Helfer)
 - Freie Tage (Workday-Sensor oder Kalender) → Heizzeiten eines anderen Wochentags
 - Heizzeiten als Backup auf Sonoff/Aqara (mit Bestätigung), Ventilschutz außerhalb der Heizsaison
+- Schalter „Heizkörper entlüften“: alle Ventile für 15 Minuten ganz offen
 - Raumsensor-Temperatur ans Thermostat senden oder Thermostat automatisch kalibrieren
 
 **Übersicht & Grundriss**
@@ -62,6 +63,7 @@ Unterstützt werden:
 
 **Klimaanlagen & Sonnenstrom**
 - Klimaanlagen (Wärmepumpe) heizen zu, wenn es günstiger als Öl ist, oder mit PV-Überschuss; Heizkörper werden dabei abgesenkt
+- Kein Zuheizen, solange der Holzofen heizt (Holz ist günstiger)
 - Heizfenster je Wochentag (z. B. nicht vor 07:30 und nicht nach 21:00, am Wochenende anders), Mindestlauf- und Pausenzeiten
 - Echte Leistung und Verbrauch aus den Sensoren der Geräte
 - Heizstab (Shelly) mit Sonnenstrom, Grenzen nach Speichertemperatur
@@ -99,6 +101,7 @@ Ordner `custom_components/smartheat` nach `/config/custom_components/` kopieren,
 | `smartheat.set_profile` | Heizprofil umschalten |
 | `smartheat.vacation_start` / `vacation_stop` | Urlaub |
 | `smartheat.valve_exercise` | Ventilschutz jetzt ausführen |
+| `smartheat.bleed` | Heizkörper entlüften: alle Ventile ganz offen (`stop: true` beendet) |
 
 Ereignisse auf dem Bus: `smartheat_event` mit `type`, z. B. `window_open`, `mould_risk`, `oil_low`, `oil_mismatch`, `boiler_error` oder `pv_switch`.
 

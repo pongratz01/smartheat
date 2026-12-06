@@ -159,7 +159,12 @@ class AcController:
             running=(self.rt.get(uid) or {}).get("running"),
             pv_boost=float(s["pv_ac_boost"]),
             heat_allowed_now=self.heat_allowed_now(now),
+            wood_on=self.wood_blocks(),
         )
+
+    def wood_blocks(self) -> bool:
+        """The wood stove heats: free heat, so the ACs do not heat in addition."""
+        return bool(self.settings.get("ac_wood_block", True)) and self.manager.storage.wood_active()
 
     def pv_allowed(self, unit: dict) -> bool:
         """May the PV controller switch this unit on?"""
@@ -204,7 +209,7 @@ class AcController:
         if st is None or st.state != "off":
             return False
         i = self.inputs(unit, dt_util.now())
-        if (not i.heating_season or not i.heat_allowed_now or i.window_open or not i.someone_home or not i.cheaper
+        if (not i.heating_season or not i.heat_allowed_now or i.wood_on or i.window_open or not i.someone_home or not i.cheaper
                 or unit["heat_mode"] != "cheaper" or i.avg_cur is None or i.avg_target is None
                 or (i.outdoor is not None and i.outdoor < i.min_outdoor_heat)):
             return False
@@ -449,7 +454,8 @@ class AcController:
             if rt.get("running"):
                 # keep it running for the minimum time – on/off every few minutes wears it out
                 quiet = inputs.heating_season and not inputs.heat_allowed_now and rt["running"].startswith("heat")
-                if not inputs.window_open and not quiet and started and now - started < min_run:
+                wood = inputs.heating_season and inputs.wood_on and rt["running"].startswith("heat")
+                if not inputs.window_open and not quiet and not wood and started and now - started < min_run:
                     self.decisions[uid] = {"reason": rt["running"].split(":")[1], "mode": rt["running"].split(":")[0],
                                            "target": rt.get("target"), "finishing": True}
                     return
@@ -555,6 +561,7 @@ class AcController:
                           "waiting": d.get("waiting"), "finishing": d.get("finishing"),
                           "quiet": not self.manager.out_of_season() and not self.heat_allowed_now(now),
                           "heat_from": self.heat_from_next(now),
+                          "wood": not self.manager.out_of_season() and self.wood_blocks(),
                           "ac_current": st.attributes.get("current_temperature") if st else None,
                           "setpoint": (self.rt.get(u["id"]) or {}).get("temp"),
                           "beep_entity": self._beep_entity(u),

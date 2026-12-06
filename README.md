@@ -136,4 +136,4 @@ pytest
 
 ## Lizenz
 
-Copyright (c) 2026 pongratz01. Alle Rechte vorbehalten – siehe [LICENSE](LICENSE).
+[MIT](LICENSE) – Copyright (c) 2026 pongratz01, wie [olymp-can-mqtt](https://github.com/pongratz01/olymp-can-mqtt).

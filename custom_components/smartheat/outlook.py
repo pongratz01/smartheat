@@ -1,6 +1,6 @@
 """Weather outlook: oil forecast, heating season advice, rain (no HA imports).
 
-Copyright (c) 2026 pongratz01 – all rights reserved.
+Copyright (c) 2026 pongratz01 – MIT License.
 """
 from __future__ import annotations
 

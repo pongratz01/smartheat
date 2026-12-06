@@ -134,6 +134,8 @@ pip install pytest-homeassistant-custom-component
 pytest
 ```
 
+SmartHeat wird mit Unterstützung von Claude (Anthropic) entwickelt.
+
 ## Lizenz
 
-[MIT](LICENSE) – Copyright (c) 2026 pongratz01, wie [olymp-can-mqtt](https://github.com/pongratz01/olymp-can-mqtt).
+[MIT](LICENSE) – Copyright (c) 2026 pongratz01

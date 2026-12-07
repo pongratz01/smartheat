@@ -1734,11 +1734,27 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     # wood stove from the solid fuel sensor (no own entity set)
     boiler(feststoffkessel=68.0)
     assert mgr.storage.wood_active()
-    # mixer alarm and error code of the bus service -> notifications (once)
-    boiler(mischer_alarm="on", fehler="BM8: 0x5945")
+    # the bus service knows it exactly ("Holzofen heizt" = oil boiler locked): that wins over the temperature
+    ents["holzbetrieb"] = reg.async_get_or_create("binary_sensor", "mqtt", "olymp_h220_holzbetrieb",
+                                                  suggested_object_id="olymp_heizung_holzbetrieb").entity_id
+    mgr.boiler._found_at = None
+    boiler(holzbetrieb="off")
+    await tick()
+    assert "holzbetrieb" in mgr.boiler.ents and mgr.boiler.wood_on() is False
+    assert not mgr.storage.wood_active()                         # stove still warm, but its pump is off
+    boiler(holzbetrieb="on", feststoffkessel=40.0)
+    assert mgr.storage.wood_active() and mgr.house_status()["boiler"]["wood_on"] is True
+    boiler(holzbetrieb="off")
+    # mixer alarm and error code of the bus service -> notifications (once), with what to do
+    boiler(mischer_alarm="on")
+    hass.states.async_set(ents["fehler"], "BM8: 0x5945", {"hinweis": "Kesselregler kurz stromlos machen."})
     await tick(3)
     assert [e["type"] for e in events].count("boiler_mixer") == 1
-    assert [e for e in events if e["type"] == "boiler_error"][0]["text"] == "BM8: 0x5945"
+    err = [e for e in events if e["type"] == "boiler_error"][0]
+    assert err["text"] == "BM8: 0x5945" and err["hint"] == "Kesselregler kurz stromlos machen."
+    assert mgr.house_status()["boiler"]["error_hint"] == "Kesselregler kurz stromlos machen."
+    title, body = mgr.notifier.message("boiler_error", None, err)
+    assert body.endswith("Kesselregler kurz stromlos machen.") and "Bedienmodul" not in body
     # oil: from burner minutes (2.26 l/h); the Oilfox reading only checks it
     hass.states.async_set("sensor.oilfox", "2000", {"unit_of_measurement": "L"})
     await mgr.async_save_settings({"oil_entities": ["sensor.oilfox"]})

@@ -28,7 +28,8 @@ KEYS = {
                "raum_soll_absenk", "ww_soll_bm8", "heizkurve", "heizgrenze_tag", "heizgrenze_nacht",
                "programmschalter", "betriebsart", "brenner_starts", "brenner_laufzeit",
                "programm", "heizbetrieb", "hk_status", "raum_soll_aktuell"),
-    "binary_sensor": ("brenner", "pumpe", "mischer_waermer", "mischer_kaelter", "bm8_0x59", "mischer_alarm"),
+    "binary_sensor": ("brenner", "pumpe", "mischer_waermer", "mischer_kaelter", "bm8_0x59", "mischer_alarm",
+                      "holzbetrieb", "e6_0x59"),
 }
 OFFLINE_AFTER = timedelta(minutes=30)
 OFF_PROGRAMS = ("Bereitschaft", "Sommerbetrieb")      # control unit: circuit does not heat
@@ -104,6 +105,17 @@ class BoilerMonitor:
             return False                       # control unit on standby / summer: no room heating
         return self.on("pumpe")
 
+    def wood_on(self) -> bool | None:
+        """The bus service knows when the wood stove heats (oil boiler locked, E6 0x59). None = unknown."""
+        if not self.online() or "holzbetrieb" not in self.ents:
+            return None
+        return self.on("holzbetrieb")
+
+    def error_hint(self) -> str:
+        """What to do – from the bus service's error list (attribute "hinweis")."""
+        st = self.hass.states.get(self.ents.get("fehler", ""))
+        return str((st.attributes.get("hinweis") if st is not None else "") or "").strip()
+
     def setback(self) -> bool:
         """Heating circuit in setback (night) mode of the control unit: lower flow temperature."""
         return self.online() and self.state("heizbetrieb") == "Absenkbetrieb"
@@ -164,7 +176,7 @@ class BoilerMonitor:
         if err not in BAD and err != "OK":
             if d.get("error_warned") != err:
                 d["error_warned"] = err
-                self.manager.async_fire_event("boiler_error", None, text=err)
+                self.manager.async_fire_event("boiler_error", None, text=err, hint=self.error_hint())
         elif err == "OK":
             d.pop("error_warned", None)
 
@@ -260,6 +272,8 @@ class BoilerMonitor:
             "mixer": "warmer" if self.on("mischer_waermer") else "colder" if self.on("mischer_kaelter") else None,
             "mixer_alarm": bool(self.on("mischer_alarm")),
             "error": err if err not in BAD and err != "OK" else None,
+            "error_hint": self.error_hint() if err not in BAD and err != "OK" else None,
+            "wood_on": self.wood_on(),                 # solid fuel pump runs, oil burner locked
             "today": {"burner_min": today.get("burner_min", 0), "heat_min": today.get("burner_heat_min", 0),
                       "ww_min": today.get("burner_ww_min", 0), "pump_min": today.get("pump_min", 0)},
             "circuit": {"start": hours[0], "end": hours[1]} if hours else None,

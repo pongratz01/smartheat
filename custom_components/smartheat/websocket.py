@@ -6,12 +6,12 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import BACKUP_KINDS, DEFAULT_SETTINGS, DOMAIN, KINDS, SIGNAL_HOUSE, SIGNAL_UPDATE
+from .const import BACKUP_KINDS, DEFAULT_SETTINGS, DOMAIN, KINDS, PANEL_JS, SIGNAL_HOUSE, SIGNAL_UPDATE, STATIC_URL
 from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.26.0"
+VERSION = "0.27.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -32,6 +32,11 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, cmd)
 
 
+def _panel_url() -> str:
+    from . import _file_version  # noqa: PLC0415
+    return f"{STATIC_URL}/{PANEL_JS}?v={_file_version()}"
+
+
 @websocket_api.websocket_command({vol.Required("type"): "smartheat/config"})
 @callback
 def ws_config(hass, connection, msg):
@@ -44,6 +49,8 @@ def ws_config(hass, connection, msg):
         "notify_info": m.notifier.info(),
         "assist": hass.data[DOMAIN].get("assist"),
         "version": VERSION,
+        # same URL as the panel's module: the dashboard card imports it for the system drawing
+        "panel_url": _panel_url(),
         "whats_new": getattr(m, "whats_new", None),
         "backup_kinds": BACKUP_KINDS, "default_settings": DEFAULT_SETTINGS,
     })

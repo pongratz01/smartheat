@@ -1,5 +1,13 @@
 # SmartHeat – Änderungen
 
+## 0.27.0
+
+- Neue Dashboard-Karte `custom:smartheat-system-card`: die gezeichnete Heizungsanlage mit Live-Werten für jedes Home-Assistant-Dashboard – dieselbe Zeichnung wie im Panel. Optional mit Zustandsanzeige darüber und eigenem Titel (Karteneditor).
+- Handy: Heizsystem und Grundriss lassen sich wieder seitlich wischen. Vorher hat jede Live-Aktualisierung die Zeichnung neu aufgebaut und an den Anfang zurückgesetzt; jetzt bleibt die Position erhalten, und solange ein Finger auf dem Bildschirm ist, wird nicht neu gezeichnet.
+- Holzofen in der Zeichnung: oben der Vorlauf in den Speicher, unten der Rücklauf mit der Umwälzpumpe und seiner Temperatur. Die Pumpe läuft, solange der Kesselregler den Ölbrenner wegen des Holzofens sperrt.
+- Kaltwasserleitung am Warmwasser-Wärmetauscher kürzer gezeichnet – sie führt nicht in die Räume.
+- Kessel über den CAN-Bus (olymp-can-mqtt ab 0.5): neue Entität „Holzofen heizt“ wird erkannt und für die Holzofen-Erkennung genutzt (genauer als die Ofentemperatur, z. B. für die Klimaanlagen-Sperre). Fühler 0x17 heißt jetzt „Feststoff-Rücklauf“. Kesselfehler: Die Benachrichtigung enthält jetzt den Handlungshinweis des Dienstes statt „Bitte am Bedienmodul nachsehen“; der Hinweis steht auch auf der Seite Heizsystem.
+
 ## 0.26.0
 
 - Klimaanlagen heizen nicht, solange der Holzofen heizt – die Wärme vom Holz kostet nichts. Gilt für alle Heizarten (günstiger als Öl, Unterstützung, Sonnenstrom); eine laufende Klimaanlage geht sofort aus, auch innerhalb der Mindestlaufzeit. Kühlen bleibt erlaubt. Abschaltbar unter Einstellungen → Klimaanlagen.

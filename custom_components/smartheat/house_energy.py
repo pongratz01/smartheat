@@ -307,7 +307,11 @@ class StorageMonitor:
         s = self.settings
         ent = s.get("wood_entity")
         if not ent and self.manager.boiler.found:
-            ent = self.manager.boiler.ents.get("feststoffkessel")     # solid fuel sensor of the boiler control
+            # bus service: "Holzofen heizt" = oil boiler locked while the solid fuel pump runs (E6 0x59)
+            exact = self.manager.boiler.wood_on()
+            if exact is not None:
+                return exact
+            ent = self.manager.boiler.ents.get("feststoffkessel")     # else: temperature in the stove
         st = self.hass.states.get(ent) if ent else None
         if st is None:
             return False

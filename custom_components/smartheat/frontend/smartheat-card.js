@@ -1,4 +1,6 @@
-/* SmartHeat – Dashboard-Karte für einen Raum.  type: custom:smartheat-room-card, area: <bereich_id> */
+/* SmartHeat – Dashboard-Karten.
+   type: custom:smartheat-room-card, area: <bereich_id>   (ein Raum)
+   type: custom:smartheat-system-card                    (Zeichnung Heizsystem, wie im Panel) */
 (() => {
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const num = (t) => (t == null || isNaN(t) ? "–" : Number(t).toFixed(1).replace(".", ","));
@@ -144,10 +146,111 @@
     }
   }
 
+
+  // ---------------------------------------------------------------- Heizsystem (Zeichnung aus dem Panel)
+  let drawLoading = null;
+  function loadDrawing() {
+    if (window.SmartHeatDraw) return Promise.resolve(window.SmartHeatDraw);
+    if (!drawLoading) {
+      // the panel module (same URL as the sidebar panel, so it is loaded only once) brings the drawing
+      drawLoading = import(hub.config.panel_url).then(() => {
+        if (!window.SmartHeatDraw) throw new Error("Zeichnung nicht gefunden");
+        return window.SmartHeatDraw;
+      }).catch((e) => { drawLoading = null; throw e; });
+    }
+    return drawLoading;
+  }
+
+  const SYS_CARD_STYLE = `
+    :host { --ink: var(--primary-text-color, #212121); --ink2: var(--secondary-text-color, #727272);
+      --warn: var(--warning-color, #ffa600); --bad: var(--error-color, #db4437); }
+    ha-card { padding:16px; font-family: var(--ha-font-family-body, Roboto, sans-serif); }
+    .head { display:flex; align-items:center; gap:8px; } .title { font-size:16px; font-weight:500; flex:1; }
+    .open { font:inherit; font-size:13px; color:var(--primary-color); background:none; border:none; cursor:pointer; padding:4px; }
+    .badges { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+    .badge { display:inline-flex; align-items:center; padding:3px 10px; border-radius:999px; font-size:12.5px; background:var(--secondary-background-color,#f2f2f2); }
+    .badge.ok { background:rgba(67,160,71,.14); } .badge.warnb { background:rgba(255,166,0,.16); color:var(--warn); } .badge.badb { background:rgba(219,68,55,.12); color:var(--bad); }
+    .sub { color:var(--secondary-text-color); font-size:13px; }`;
+
+  class SmartHeatSystemCard extends HTMLElement {
+    static getStubConfig() { return { badges: true }; }
+    static getConfigElement() { return document.createElement("smartheat-system-card-editor"); }
+    setConfig(config) {
+      this._config = { badges: true, ...(config || {}) };
+      if (!this.shadowRoot) {
+        this.attachShadow({ mode: "open" });
+        // no redraw while a finger is on the drawing (sideways scrolling on the phone)
+        this._calm = 0;
+        this.shadowRoot.addEventListener("touchstart", () => { this._calm = Infinity; }, { passive: true });
+        const end = () => { this._calm = Date.now() + 1500; };
+        this.shadowRoot.addEventListener("touchend", end, { passive: true });
+        this.shadowRoot.addEventListener("touchcancel", end, { passive: true });
+        this.shadowRoot.addEventListener("scroll", () => { this._calm = Math.max(this._calm, Date.now() + 800); }, { passive: true, capture: true });
+      }
+      this._render();
+    }
+    set hass(hass) {
+      this._hass = hass;
+      if (!this._listening) { this._listening = () => this._render(); hub.listeners.add(this._listening); }
+      connect(hass).then(() => loadDrawing()).then(() => this._render())
+        .catch((e) => { this._error = e.message || String(e); this._render(); });
+    }
+    disconnectedCallback() { if (this._listening) { hub.listeners.delete(this._listening); this._listening = null; } }
+    getCardSize() { return 7; }
+    getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" }; }
+
+    _render() {
+      if (!this.shadowRoot || !this._config) return;
+      if (this._error) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">SmartHeat nicht erreichbar: ${esc(this._error)}</div></ha-card>`; return; }
+      if (!hub.status || !hub.config || !window.SmartHeatDraw) {
+        if (!this.shadowRoot.querySelector("ha-card")) this.shadowRoot.innerHTML = `<style>${SYS_CARD_STYLE}</style><ha-card><div class="sub">SmartHeat lädt …</div></ha-card>`;
+        return;
+      }
+      if (Date.now() < this._calm) {
+        clearTimeout(this._calmTimer);
+        this._calmTimer = setTimeout(() => this._render(), Math.min(2000, Math.max(300, this._calm - Date.now() + 50)));
+        return;
+      }
+      const { state, svg } = window.SmartHeatDraw.system(hub.status, hub.config);
+      const c = this._config;
+      const head = c.title !== "" ? `<div class="head"><span class="title">${esc(c.title || "Heizsystem")}</span><button class="open">Öffnen ›</button></div>` : "";
+      const wrap = this.shadowRoot.querySelector(".syswrap"); const left = wrap ? wrap.scrollLeft : 0;
+      this.shadowRoot.innerHTML = `<style>${window.SmartHeatDraw.style}${SYS_CARD_STYLE}</style><ha-card>${head}
+        ${c.badges ? `<div class="badges">${state}</div>` : ""}<div class="syswrap">${svg}</div></ha-card>`;
+      const w2 = this.shadowRoot.querySelector(".syswrap"); if (left && w2) w2.scrollLeft = left;
+      const open = this.shadowRoot.querySelector(".open");
+      if (open) open.addEventListener("click", () => {
+        history.pushState(null, "", "/smartheat");
+        window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+      });
+    }
+  }
+
+  class SmartHeatSystemCardEditor extends HTMLElement {
+    setConfig(config) { this._config = { badges: true, ...config }; this._render(); }
+    set hass(hass) { this._hass = hass; }
+    _render() {
+      if (!this._config) return;
+      this.innerHTML = `<div style="display:grid;gap:12px;padding:4px 0">
+        <label>Titel (leer lassen = „Heizsystem“)<br><input data-k="title" value="${esc(this._config.title || "")}" style="width:100%;padding:8px;box-sizing:border-box"></label>
+        <label><input type="checkbox" data-k="badges" ${this._config.badges !== false ? "checked" : ""}> Zustand oberhalb anzeigen (Brenner, Holzofen, Heizkreis …)</label></div>`;
+      this.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("change", () => {
+        const k = el.dataset.k; const v = el.type === "checkbox" ? el.checked : el.value;
+        this._config = { ...this._config, [k]: v }; if (k === "title" && !v) delete this._config.title;
+        this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
+      }));
+    }
+  }
+
   if (!customElements.get("smartheat-room-card")) customElements.define("smartheat-room-card", SmartHeatRoomCard);
   if (!customElements.get("smartheat-room-card-editor")) customElements.define("smartheat-room-card-editor", SmartHeatRoomCardEditor);
   window.customCards = window.customCards || [];
   if (!window.customCards.some((c) => c.type === "smartheat-room-card")) {
     window.customCards.push({ type: "smartheat-room-card", name: "SmartHeat Raum", description: "Ein Raum aus SmartHeat mit Temperatur, Status, Wärmer/Kühler und Boost.", preview: false });
+  }
+  if (!customElements.get("smartheat-system-card")) customElements.define("smartheat-system-card", SmartHeatSystemCard);
+  if (!customElements.get("smartheat-system-card-editor")) customElements.define("smartheat-system-card-editor", SmartHeatSystemCardEditor);
+  if (!window.customCards.some((c) => c.type === "smartheat-system-card")) {
+    window.customCards.push({ type: "smartheat-system-card", name: "SmartHeat Heizsystem", description: "Die gezeichnete Heizungsanlage aus SmartHeat mit Live-Werten (Kessel, Speicher, Holzofen, Warmwasser).", preview: false });
   }
 })();

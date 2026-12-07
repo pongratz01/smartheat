@@ -115,20 +115,8 @@ function daySegments(schedule, night, day) {
 }
 
 /* ----------------------------------------------------------------- styles */
-const STYLE = `
-:host { display:block; min-height:100vh;
-  --bg: #ffffff; --card: var(--card-background-color, #fff); --card2: var(--secondary-background-color, #f5f5f5);
-  --ink: var(--primary-text-color, #212121); --ink2: var(--secondary-text-color, #727272); --line: var(--divider-color, rgba(0,0,0,.12));
-  --accent: var(--primary-color, #03a9f4); --accent-ink: var(--text-primary-color, #fff);
-  --heatc: var(--state-climate-heat-color, #ff8100); --coolc: var(--state-climate-cool-color, #2b9af9);
-  --soft: rgba(127,127,127,.12); --sage: var(--success-color, #43a047); --sage-soft: rgba(67,160,71,.12);
-  --blue: var(--info-color, #039be5); --blue-soft: rgba(3,155,229,.12);
-  --warn: var(--warning-color, #ffa600); --warn-soft: rgba(255,166,0,.14); --bad: var(--error-color, #db4437); --bad-soft: rgba(219,68,55,.12);
-  --shadow: var(--ha-card-box-shadow, none); --radius: var(--ha-card-border-radius, 12px);
-  --s1:#257de0; --s2:#f47230; --ref:#8a8a8a; --grid: var(--divider-color, #e8e8e8);
-  --font: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif));
-  --serif: var(--font); --sans: var(--font);
-  background: var(--bg); color: var(--ink); font-family: var(--font); font-size:14px; -webkit-font-smoothing: antialiased; }
+/* Zeichnung Heizsystem – auch für die Dashboard-Karte (smartheat-system-card) */
+const SYS_STYLE = `
 .syswrap { margin-top:10px; overflow-x:auto; -webkit-overflow-scrolling:touch; }
 .sysimg { width:100%; height:auto; display:block; max-height:72vh; }
 @media (max-width:760px) { .sysimg { width:760px; max-width:none; max-height:none; } }
@@ -146,6 +134,22 @@ const STYLE = `
 @keyframes syspump { to { transform:rotate(360deg); } }
 .sysled { animation:sysled 1.6s ease-in-out infinite alternate; } @keyframes sysled { from { opacity:.7; } to { opacity:1; } }
 @media (prefers-reduced-motion: reduce) { .sysflow, .sysflame, .syspump, .sysled { animation:none; } }
+`;
+const STYLE = `
+:host { display:block; min-height:100vh;
+  --bg: #ffffff; --card: var(--card-background-color, #fff); --card2: var(--secondary-background-color, #f5f5f5);
+  --ink: var(--primary-text-color, #212121); --ink2: var(--secondary-text-color, #727272); --line: var(--divider-color, rgba(0,0,0,.12));
+  --accent: var(--primary-color, #03a9f4); --accent-ink: var(--text-primary-color, #fff);
+  --heatc: var(--state-climate-heat-color, #ff8100); --coolc: var(--state-climate-cool-color, #2b9af9);
+  --soft: rgba(127,127,127,.12); --sage: var(--success-color, #43a047); --sage-soft: rgba(67,160,71,.12);
+  --blue: var(--info-color, #039be5); --blue-soft: rgba(3,155,229,.12);
+  --warn: var(--warning-color, #ffa600); --warn-soft: rgba(255,166,0,.14); --bad: var(--error-color, #db4437); --bad-soft: rgba(219,68,55,.12);
+  --shadow: var(--ha-card-box-shadow, none); --radius: var(--ha-card-border-radius, 12px);
+  --s1:#257de0; --s2:#f47230; --ref:#8a8a8a; --grid: var(--divider-color, #e8e8e8);
+  --font: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, sans-serif));
+  --serif: var(--font); --sans: var(--font);
+  background: var(--bg); color: var(--ink); font-family: var(--font); font-size:14px; -webkit-font-smoothing: antialiased; }
+${SYS_STYLE}
 .nav { overflow-x:auto; scrollbar-width:none; } .nav::-webkit-scrollbar { display:none; } .nav button { white-space:nowrap; }
 .ovhero { display:flex; gap:18px; align-items:center; flex-wrap:wrap; color:#fff; border:none; background:linear-gradient(135deg,#2f6f9e,#4aa3d8); }
 .ovhero.ovm-heat { background:linear-gradient(135deg,#d9622b,#f2a14b); } .ovhero.ovm-warn { background:linear-gradient(135deg,#b7791f,#e0b04a); }
@@ -416,6 +420,13 @@ class SmartHeatPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
+    // while a finger is on the screen (or the page still glides) no live redraw – it would reset the scroll
+    this._calmUntil = 0;
+    const hold = (ms) => () => { this._calmUntil = Math.max(this._calmUntil, Date.now() + ms); };
+    this.shadowRoot.addEventListener("touchstart", () => { this._calmUntil = Infinity; }, { passive: true });
+    this.shadowRoot.addEventListener("touchend", () => { this._calmUntil = Date.now() + 1500; }, { passive: true });
+    this.shadowRoot.addEventListener("touchcancel", () => { this._calmUntil = Date.now() + 1500; }, { passive: true });
+    this.shadowRoot.addEventListener("scroll", hold(800), { passive: true, capture: true });
     this.st = { view: "overview", tab: "plan", day: DAYS[todayIdx()], planFor: "room", snap: 15, range: "7d" };
     try { this.st.stab = localStorage.getItem("smartheat-stab") || "general"; } catch (e) { this.st.stab = "general"; }
     this.config = null; this.status = { rooms: {}, house: {} }; this.candidates = []; this.draft = null; this.dirty = false;
@@ -580,19 +591,32 @@ class SmartHeatPanel extends HTMLElement {
     if (v === "plan" && this.st.fpEdit) this._fpBindDrag(root);
   }
 
+  /* Replace a live block, keeping the sideways scroll of wide drawings (phone) */
+  _swap(g, html) {
+    const pos = [...g.querySelectorAll(".syswrap, .stabs .tabs")].map((el) => el.scrollLeft);
+    g.innerHTML = html;
+    this._bind(g);
+    g.querySelectorAll(".syswrap, .stabs .tabs").forEach((el, i) => { if (pos[i]) el.scrollLeft = pos[i]; });
+  }
+
   _live() {
     if (!this.config) return;
+    if (Date.now() < this._calmUntil) {             // finger on the screen: catch up shortly after
+      clearTimeout(this._calmTimer);
+      this._calmTimer = setTimeout(() => this._live(), Math.min(2000, Math.max(300, this._calmUntil - Date.now() + 50)));
+      return;
+    }
     const root = this.shadowRoot.getElementById("root");
     const act = this.shadowRoot.activeElement;
     if (this.st.view === "home") {
       const g = root.querySelector("#home-live");
-      if (g && !(act && g.contains(act))) { g.innerHTML = this._homeLive(); this._bind(g); }
+      if (g && !(act && g.contains(act))) this._swap(g, this._homeLive());
     } else if (["overview", "plan", "system"].includes(this.st.view)) {
       const id = { overview: "#ov-live", plan: "#plan-live", system: "#sys-live" }[this.st.view];
       const g = root.querySelector(id);
       const fn = { overview: () => this._overviewLive(), plan: () => this._planLive(), system: () => this._systemLive() }[this.st.view];
       const typing = act && g && g.contains(act) && ["INPUT", "SELECT", "TEXTAREA"].includes(act.tagName);
-      if (g && !typing && !(this.st.view === "plan" && this.st.fpEdit)) { g.innerHTML = fn(); this._bind(g); }
+      if (g && !typing && !(this.st.view === "plan" && this.st.fpEdit)) this._swap(g, fn());
     } else if (this.st.view === "room") {
       const h = root.querySelector("#room-live");
       if (h && !(act && h.contains(act))) { h.innerHTML = this._roomHero(); this._bind(h); }
@@ -1981,7 +2005,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         <div><div class="k">Raum-Soll / Absenkung (BM8)</div><div class="v">${v(b.raum_soll_1, "°")} / ${v(b.raum_soll_absenk, "°")}</div></div>
         <div><div class="k">Warmwasser-Soll (Kessel)</div><div class="v">${b.ww_soll != null && b.ww_soll <= 15 ? "aus" : v(b.ww_soll, "°")}</div><div class="sub">${b.dhw_active === false ? "Ladung gesperrt – Zeitprogramm" : b.dhw_active ? "Ladung frei" : ""} · gilt am Kesselregler, nicht am Bedienmodul</div></div>
         <div><div class="k">Kessel-Anforderung Heizkreis</div><div class="v">${v(b.kessel_anforderung)}</div><div class="sub">Vorlauf-Soll + Abstand</div></div>
-        <div><div class="k">Feststoff-Zulauf</div><div class="v">${v(b.e6_fuehler_17)}</div><div class="sub">Leitung vom Holzofen in den Ölkessel</div></div>
+        <div><div class="k">Feststoff-Rücklauf</div><div class="v">${v(b.e6_fuehler_17)}</div><div class="sub">Leitung vom Speicher zurück zum Holzofen</div></div>
+        <div><div class="k">Holzofen heizt</div><div class="v">${b.wood_on == null ? "–" : b.wood_on ? "ja" : "nein"}</div><div class="sub">${b.wood_on ? "Pumpe läuft – Ölbrenner gesperrt" : b.wood_on === false ? "Ölbrenner freigegeben" : "Signal vom Kesselregler"}</div></div>
         <div><div class="k">Brenner gesamt</div><div class="v">${b.brenner_laufzeit != null ? `${Math.round(b.brenner_laufzeit).toLocaleString("de-DE")} h` : "–"}</div><div class="sub">${b.brenner_starts != null ? `${Math.round(b.brenner_starts).toLocaleString("de-DE")} Starts` : ""} · seit Start des CAN-Dienstes</div></div>
         <div><div class="k">Öl gesamt (Brenner)</div><div class="v">${b.oel != null ? `${num(b.oel)} l` : "–"}</div><div class="sub">seit Start des CAN-Dienstes</div></div>
         <div><div class="k">Uhr der Heizung</div><div class="v">${b.uhr_abweichung == null ? "–" : Math.abs(b.uhr_abweichung) < 2 ? "stimmt" : `${b.uhr_abweichung > 0 ? "+" : ""}${Math.round(b.uhr_abweichung)} min`}</div><div class="sub">${b.uhr_abweichung != null && Math.abs(b.uhr_abweichung) >= 5 ? "<b class='warnc'>am Bedienmodul stellen – sonst verschieben sich die Heizzeiten</b>" : "Abweichung zur Home-Assistant-Zeit"}</div></div>
@@ -1991,7 +2016,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
   /* -------------------------------------------------------------- Heizsystem (Zeichnung) */
   _system() { return `<div id="sys-live">${this._systemLive()}</div>`; }
 
-  _systemLive() {
+  /* Zeichnung + Zustands-Plaketten; nutzt nur this.status und this.config (auch von der Dashboard-Karte) */
+  _systemDrawing() {
     const h = this.status.house || {}; const b = h.boiler || {}; const sto = h.storage || {}; const e = h.energy || {};
     const s = this.config.settings;
     const T = (v, dec = 0) => (v == null || isNaN(v) ? "–" : `${Number(v).toLocaleString("de-DE", { maximumFractionDigits: dec, minimumFractionDigits: dec })}°`);
@@ -1999,6 +2025,9 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     const burner = on && b.burner, pump = on && b.pump, wood = !!sto.wood_on, rod = !!(h.pv && h.pv.rod_on);
     const top = sto.top ?? b.ww_ist, bottom = sto.bottom;
     const boilerT = b.kessel_ist, flowT = b.vorlauf_ist, woodT = b.feststoffkessel != null && b.feststoffkessel > -30 ? b.feststoffkessel : null;
+    const woodRet = b.e6_fuehler_17 != null && b.e6_fuehler_17 > -30 ? b.e6_fuehler_17 : null;
+    // the stove's circulation pump runs exactly while the oil boiler is locked (bus service "Holzofen heizt")
+    const woodPump = on && b.wood_on != null ? !!b.wood_on : wood;
     const pipe = (d, t, moving, w = 9) => `<path d="${d}" fill="none" stroke="#5f6670" stroke-width="${w + 4}" stroke-linecap="round" stroke-linejoin="round" opacity=".25"/>
       <path d="${d}" fill="none" stroke="${waterColor(t)}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>
       ${moving ? `<path d="${d}" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" class="sysflow" opacity=".85"/>` : ""}`;
@@ -2012,7 +2041,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     const mixArrow = b.mixer === "warmer" ? "▲ wärmer" : b.mixer === "colder" ? "▼ kälter" : "";
     const state = [
       !b.found ? `<span class="badge">Kessel nicht verbunden – nur Speicher und Holzofen</span>` : !on ? `<span class="badge warnb">Keine Daten vom Kessel</span>` : "",
-      b.mixer_alarm ? `<span class="badge badb">Mischer reagiert nicht</span>` : "", b.error ? `<span class="badge badb">${esc(b.error)}</span>` : "",
+      b.mixer_alarm ? `<span class="badge badb">Mischer reagiert nicht</span>` : "", b.error ? `<span class="badge badb" title="${esc(b.error_hint || "")}">${esc(b.error)}</span>` : "",
       burner ? `<span class="badge warnb">Ölbrenner läuft</span>` : on ? `<span class="badge">Ölbrenner aus</span>` : "",
       wood ? `<span class="badge warnb">Holzofen brennt</span>` : "",
       pump ? `<span class="badge ok">Heizkreis läuft</span>` : on ? `<span class="badge">Heizkreis aus</span>` : "",
@@ -2046,7 +2075,13 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       <rect x="60" y="520" width="14" height="22" fill="#2c2e31"/><rect x="176" y="520" width="14" height="22" fill="#2c2e31"/>
       ${label(125, 572, "Holzofen", woodT != null ? T(woodT) : "–", wood ? "brennt – lädt den Speicher" : "aus", "middle")}
 
-      ${pipe("M200 300 H322", woodT, wood)}${pipe("M200 480 H322", woodT != null ? Math.min(woodT, bottom ?? woodT) : null, wood)}
+      <!-- Holzofen: oben Vorlauf in den Speicher, unten Rücklauf mit Umwälzpumpe zurück zum Ofen -->
+      ${pipe("M200 300 H322", woodT, woodPump)}${pipe("M322 480 H200", woodRet, woodPump)}
+      <circle cx="262" cy="480" r="15" fill="#d23b3b" stroke="#7b1f1f" stroke-width="2"/>
+      <g transform="translate(262 480)"><path d="M7 -8 L-9 0 L7 8 Z" fill="#fff" ${woodPump ? `class="syspump"` : ""}/></g>
+      <text x="212" y="288" class="syssub">Vorlauf ${T(woodT)}</text>
+      <text x="212" y="510" class="syssub">Rücklauf ${T(woodRet)}</text>
+      <text x="212" y="526" class="syssub">${woodPump ? "Pumpe läuft" : "Pumpe aus"}</text>
 
       <!-- Heizschrank -->
       <rect x="300" y="30" width="370" height="565" rx="16" fill="url(#sysCab)" stroke="#b9bec5" stroke-width="2"/>
@@ -2085,7 +2120,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       <rect x="520" y="284" width="40" height="76" rx="4" fill="#c9ced4" stroke="#8d949c"/>
       ${[0, 1, 2, 3, 4, 5].map((i) => `<line x1="524" y1="${292 + i * 11}" x2="556" y2="${292 + i * 11}" stroke="#9aa1a9" stroke-width="2"/>`).join("")}
       ${pipe("M560 300 H790", b.ww_ist ?? top, false, 7)}
-      ${pipe("M790 346 H560", 12, false, 7)}
+      ${pipe("M612 346 H560", 12, false, 7)}<text x="620" y="351" class="syssub">Kaltwasser</text>
       <text x="466" y="378" class="syssub">Warmwasser-Wärmetauscher</text>
       ${on ? `<text x="466" y="394" class="syssub" style="font-weight:600;fill:${b.dhw_active ? "#1e88e5" : "#8d949c"}">${b.dhw_active ? "Ladung frei" : "Ladung gesperrt (Zeitprogramm)"}</text>` : ""}
 
@@ -2111,7 +2146,6 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       <path d="M790 300 h26 a10 10 0 0 1 10 10 v14 h-8 v-10 h-28 Z" fill="#9aa1a9"/><path d="M790 340 h36" stroke="#9aa1a9" stroke-width="6"/>
       <text x="836" y="312" class="syslbl">Warmwasser</text><text x="836" y="334" class="sysval">${T(b.ww_ist ?? top)}</text>
       ${b.ww_soll != null ? `<text x="836" y="352" class="syssub">Soll ${T(b.ww_soll)}</text>` : ""}
-      <text x="700" y="362" class="syssub">kalt</text>
 
       <!-- Öltank -->
       <rect x="735" y="410" width="230" height="150" rx="30" fill="#efe8d6" stroke="#b5a885" stroke-width="2"/>
@@ -2121,9 +2155,16 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       <text x="850" y="512" text-anchor="middle" class="syssub">${e.today != null ? `heute ${num(e.today)} l` : ""}${e.reach_days ? ` · reicht ~${e.reach_days} Tage` : ""}</text>
       <text x="485" y="618" text-anchor="middle" class="syslbl">Heizschrank · 220 l Pufferspeicher</text>
     </svg>`;
+    return { state, svg };
+  }
+
+  _systemLive() {
+    const { state, svg } = this._systemDrawing();
+    const h = this.status.house || {}; const b = h.boiler || {}; const sto = h.storage || {};
     const t = b.today || {};
     return `<div class="stack">
       <div class="card"><div style="display:flex;gap:6px;flex-wrap:wrap">${state}</div>
+        ${b.error && b.error_hint ? `<p class="sub" style="margin-top:8px"><b class="warnc">Was tun?</b> ${esc(b.error_hint)}</p>` : ""}
         <div class="syswrap">${svg}</div>
         <div class="kv" style="margin-top:12px">
           <div><div class="k">Ölbrenner heute</div><div class="v">${minutesText(t.burner_min)}</div><div class="sub">${b.brenner_starts_heute != null ? `${Math.round(b.brenner_starts_heute)} Starts · ` : ""}Heizkreis ${minutesText(t.heat_min)} · Speicher ${minutesText(t.ww_min)}</div></div>
@@ -2632,4 +2673,9 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     pts.push({ start: fm(minute), temp: cur.temp }); this.change(() => { this._sched()[this.st.day] = normDay(pts); });
   }
 }
-customElements.define("smartheat-panel", SmartHeatPanel);
+if (!customElements.get("smartheat-panel")) customElements.define("smartheat-panel", SmartHeatPanel);
+// für die Dashboard-Karte: dieselbe Zeichnung wie im Panel
+window.SmartHeatDraw = {
+  style: SYS_STYLE,
+  system: (status, config) => SmartHeatPanel.prototype._systemDrawing.call({ status, config }),
+};

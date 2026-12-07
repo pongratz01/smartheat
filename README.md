@@ -76,7 +76,7 @@ Unterstützt werden:
 - Warnung „Fenster offen – es regnet/schneit“, Vorschlag zum Ein-/Ausschalten der Heizsaison
 
 **Bedienung & Benachrichtigungen**
-- Panel komplett auf Deutsch, auch am Handy; Einstellungen in Tabs mit Suche; Dashboard-Karte `custom:smartheat-room-card`
+- Panel komplett auf Deutsch, auch am Handy; Einstellungen in Tabs mit Suche; Dashboard-Karten für Räume (`custom:smartheat-room-card`) und das Heizsystem (`custom:smartheat-system-card`)
 - Benachrichtigungen an Gruppen/Handys, nur an Personen zu Hause. Abwesende bekommen sie bei Ankunft, wenn sie noch aktuell sind.
 - **Kritische Benachrichtigungen** für Fehler (z. B. Kesselstörung, Heizkörper bleibt kalt): kommen sofort, auch in der Ruhezeit
 - Statistik je Raum und Haus, Wochenbericht, Sprachsteuerung über Assist (Deutsch), Heizplan-Vorschläge aus euren Heimkehrzeiten
@@ -112,6 +112,16 @@ type: custom:smartheat-room-card
 area: wohnzimmer
 name: Wohnzimmer   # optional
 compact: false     # optional
+```
+
+### Heizsystem-Karte
+
+Die gezeichnete Anlage (Kessel, Speicher, Holzofen, Warmwasser, Heizkreis) mit Live-Werten – wie auf der Seite „Heizsystem“:
+
+```yaml
+type: custom:smartheat-system-card
+title: Heizung      # optional, leer = „Heizsystem“
+badges: true        # optional: Zustand oberhalb anzeigen
 ```
 
 ## Sprachbefehle (Assist)

@@ -145,7 +145,9 @@ class Notifier:
                 "Läuft die Heizung (Kessel/Wärmepumpe)? Ventil fest oder Luft im Heizkörper?"
             )
         if kind == "boiler_error":
-            return "Kessel meldet einen Fehler", f"Der Kessel meldet: {data.get('text')}. Bitte am Bedienmodul nachsehen."
+            hint = str(data.get("hint") or "").strip()
+            return "Kessel meldet einen Fehler", (
+                f"Der Kessel meldet: {data.get('text')}. " + (hint if hint else "Bitte am Bedienmodul nachsehen."))
         if kind == "boiler_mixer":
             flow, target = data.get("flow"), data.get("target")
             vals = f" (Vorlauf {_fmt(flow)} °C statt {_fmt(target)} °C)" if flow is not None and target is not None else ""

@@ -213,16 +213,29 @@
       }
       const { state, svg } = window.SmartHeatDraw.system(hub.status, hub.config);
       const c = this._config;
-      const head = c.title !== "" ? `<div class="head"><span class="title">${esc(c.title || "Heizsystem")}</span><button class="open">Öffnen ›</button></div>` : "";
-      const wrap = this.shadowRoot.querySelector(".syswrap"); const left = wrap ? wrap.scrollLeft : 0;
-      this.shadowRoot.innerHTML = `<style>${window.SmartHeatDraw.style}${SYS_CARD_STYLE}</style><ha-card>${head}
-        ${c.badges ? `<div class="badges">${state}</div>` : ""}<div class="syswrap">${svg}</div></ha-card>`;
-      const w2 = this.shadowRoot.querySelector(".syswrap"); if (left && w2) w2.scrollLeft = left;
-      const open = this.shadowRoot.querySelector(".open");
-      if (open) open.addEventListener("click", () => {
-        history.pushState(null, "", "/smartheat");
-        window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
-      });
+      const key = JSON.stringify([c.title, c.badges]);
+      // the frame (ha-card, the scrolling box) is built once and stays: only its content changes,
+      // so a sideways scrolled drawing stays where it is (ha-card renders its slot later –
+      // a rebuilt box would always start at the left edge again)
+      if (this._frameKey !== key || !this.shadowRoot.querySelector(".syswrap")) {
+        this._frameKey = key;
+        const head = c.title !== "" ? `<div class="head"><span class="title">${esc(c.title || "Heizsystem")}</span><button class="open">Öffnen ›</button></div>` : "";
+        this.shadowRoot.innerHTML = `<style>${window.SmartHeatDraw.style}${SYS_CARD_STYLE}</style><ha-card>${head}
+          <div class="badges" ${c.badges ? "" : "hidden"}></div><div class="syswrap"></div></ha-card>`;
+        const open = this.shadowRoot.querySelector(".open");
+        if (open) open.addEventListener("click", () => {
+          history.pushState(null, "", "/smartheat");
+          window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+        });
+      }
+      if (c.badges) { const bd = this.shadowRoot.querySelector(".badges"); if (bd.innerHTML !== state) bd.innerHTML = state; }
+      const wrap = this.shadowRoot.querySelector(".syswrap");
+      if (this._svg !== svg) {
+        this._svg = svg;
+        const left = wrap.scrollLeft;
+        wrap.innerHTML = svg;                 // same box: the browser keeps its scroll position
+        if (left && wrap.scrollLeft !== left) wrap.scrollLeft = left;
+      }
     }
   }
 

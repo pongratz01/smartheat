@@ -1,5 +1,12 @@
 # SmartHeat – Änderungen
 
+## 0.28.0
+
+- **Thermostat antwortet nicht:** SmartHeat prüft jetzt, ob sich ein Thermostat überhaupt noch meldet. Nach einer Stunde Funkstille fragt es nach (Zigbee2MQTT: Messwert anfordern, sonst Home Assistant aktualisieren lassen), danach alle 30 Minuten. Kommt keine Antwort, gilt die Verbindung als gestört: Dann gibt es **kein „Heizkörper wird nicht warm“** mehr (die Werte des Thermostats wären ja veraltet), sondern nach 2 Stunden einmal die Meldung „Thermostat antwortet nicht“ mit der letzten Meldung und was zu tun ist. Meldet es sich wieder, ist alles wieder normal. Tado über die Cloud wird nicht angefragt (Tageslimit).
+- **Holz nachlegen** (Kessel über olymp-can-mqtt ab 0.6): Brennt der Holzofen aus, kommt eine Erinnerung – nur an Personen, die zu Hause sind; wer heimkommt, bekommt sie nachträglich, auch wenn inzwischen der Ölbrenner übernommen hat (dann mit passendem Text). Nicht nachts: 22:00–05:30 Mo–Fr, 22:00–07:30 Sa/So, an Feiertagen und freien Tagen – nachts wird sie verworfen und auch am Morgen nicht nachgeholt. Zeiten unter Einstellungen → Benachrichtigungen. Anzeige auch im Panel. Neue Kessel-Werte „Brennerstatus“ und „Holz nachlegen“ werden erkannt.
+- **Tankgröße** unter Einstellungen → Energie: Füllstand in Prozent (Grafik, Übersicht, Grundriss), „passen noch ~… l hinein“ (bis 95 %, einstellbar) mit ungefähren Kosten, auch in der Meldung „Heizöl wird knapp“. Vorher wurde der Tank fest mit 3.000 l gezeichnet – daher stimmte die Füllfarbe nicht.
+- Dashboard-Karte Heizsystem: seitliches Wischen springt nicht mehr zurück. Die Karte baut ihren Rahmen nur noch einmal auf und tauscht bei Aktualisierungen nur die Zeichnung.
+
 ## 0.27.0
 
 - Neue Dashboard-Karte `custom:smartheat-system-card`: die gezeichnete Heizungsanlage mit Live-Werten für jedes Home-Assistant-Dashboard – dieselbe Zeichnung wie im Panel. Optional mit Zustandsanzeige darüber und eigenem Titel (Karteneditor).

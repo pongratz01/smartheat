@@ -30,7 +30,7 @@ from .const import (
 from .device_schedule import payload_confirmed, sonoff_legacy_payload, to_aqara_e1, to_sonoff_trvzb
 from .overshoot import brake_setpoint, brake_wanted, learned_lead, observe, update_lead
 from .engine import Decision, RoomInputs, decide
-from .health import ROLE_LABEL, Issue, check as health_check, last_seen_iso
+from .health import ROLE_LABEL, Issue, check as health_check, device_last_seen, last_seen_iso
 from .helpers import area_entities, entity_device_id
 from .links import neighbours
 from .schedule import default_schedule, scheduled_state
@@ -153,6 +153,7 @@ class RoomController:
         self._ext_timers: dict = {}
         self._noheat: dict | None = None
         self.no_heat: dict | None = None
+        self._links: dict[str, dict] = {}            # thermostats that do not answer
         self._drop_until: datetime | None = None
         self._drop_ignore_until: datetime | None = None
         self._episode: dict | None = None
@@ -576,6 +577,7 @@ class RoomController:
             await self.async_evaluate()
         self._check_alerts(now)
         self._check_health(now)
+        await self._check_links(now)
         self._check_no_heat(now)
         await self._auto_calibrate(now)
         await self._feed_external_temperature(now)
@@ -712,6 +714,93 @@ class RoomController:
                 await self.hass.services.async_call("number", "set_value", {"entity_id": num, "value": round(wanted, 1)}, blocking=True)
                 self.manager.store.runtime.setdefault("calibration", {})[eid] = {"offset": round(wanted, 1), "at": now.isoformat()}
 
+    # ---- thermostat does not answer (radio, battery): ask it again, then tell – never "not warm" then
+    def _thermo_seen(self, eid: str) -> datetime | None:
+        """Last message from the device: Zigbee2MQTT's last_seen if enabled, else the newest report in HA."""
+        st = self.hass.states.get(eid)
+        raw = st.attributes.get("last_seen") if st is not None else None
+        if raw not in (None, ""):
+            try:
+                if isinstance(raw, (int, float)) or str(raw).isdigit():
+                    return dt_util.utc_from_timestamp(float(raw) / (1000 if float(raw) > 1e11 else 1))
+                t = dt_util.parse_datetime(str(raw))
+                if t is not None:
+                    return t if t.tzinfo else t.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+            except (TypeError, ValueError):
+                pass
+        seen, _ = device_last_seen(self.hass, eid)
+        return seen
+
+    def link_problem(self, eid: str | None = None) -> bool:
+        """A thermostat was asked and did not answer (or is unavailable)."""
+        if eid is not None:
+            return bool((self._links.get(eid) or {}).get("silent"))
+        return any(v.get("silent") for v in self._links.values())
+
+    async def _nudge(self, therm: dict) -> None:
+        """Ask the device for a fresh value: wakes up a stuck report and proves the radio link."""
+        eid, name = therm["entity_id"], therm.get("z2m_name")
+        try:
+            if name and self.hass.services.has_service("mqtt", "publish"):
+                await self._publish(f"{self.settings['z2m_base_topic']}/{name}/get", {"local_temperature": ""})
+            else:
+                await self.hass.services.async_call("homeassistant", "update_entity", {"entity_id": eid}, blocking=False)
+        except Exception as err:  # noqa: BLE001 - only a request
+            _LOGGER.debug("SmartHeat could not ask %s: %s", eid, err)
+
+    async def _check_links(self, now: datetime) -> None:
+        if not self.cfg.get("enabled", True):
+            self._links = {}
+            return
+        limit = timedelta(minutes=float(self.settings["thermostat_silent_minutes"]))
+        ask_after = min(limit / 2, timedelta(minutes=60))
+        retry = timedelta(minutes=30)
+        known = set()
+        for therm in self.cfg.get("thermostats", []):
+            eid = therm["entity_id"]
+            known.add(eid)
+            st = self.hass.states.get(eid)
+            if st is None:
+                continue
+            if self._is_cloud(therm, st):
+                continue                       # cloud: polled anyway, asking would cost tado's daily budget
+            info = self._links.get(eid)
+            if st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                self._links[eid] = {**(info or {}), "silent": True, "unavailable": True}
+                continue
+            seen = self._thermo_seen(eid)
+            if seen is None or now - seen < ask_after:
+                if info and info.get("tries"):
+                    _LOGGER.info("SmartHeat: %s answers again", eid)
+                self._links.pop(eid, None)
+                continue
+            if info is None or info.get("unavailable"):
+                info = self._links[eid] = {"tries": 0, "next": None, "warned": False, "silent": False}
+            info["last_seen"] = seen.isoformat()
+            if info["next"] is None or now >= info["next"]:
+                await self._nudge(therm)
+                info["tries"] += 1
+                info["asked"] = now
+                info["next"] = now + retry
+            elif now - info["asked"] >= timedelta(minutes=10):
+                info["silent"] = True         # asked and no answer: the radio link is the problem
+            if info["silent"] and now - seen >= limit and info["tries"] >= 2 and not info["warned"]:
+                info["warned"] = True
+                self.manager.async_fire_event("thermostat_silent", self.area_id, entity_id=eid,
+                                              name=self._thermo_name(eid), last_seen=seen.isoformat(),
+                                              tries=info["tries"])
+        for eid in set(self._links) - known:
+            self._links.pop(eid, None)
+
+    def _thermo_name(self, eid: str) -> str:
+        st = self.hass.states.get(eid)
+        return (st.attributes.get("friendly_name") if st is not None else None) or eid
+
+    def link_status(self) -> list[dict]:
+        return [{"entity_id": e, "name": self._thermo_name(e), "last_seen": v.get("last_seen"),
+                 "tries": v.get("tries", 0), "unavailable": bool(v.get("unavailable"))}
+                for e, v in self._links.items() if v.get("silent")]
+
     # ---- radiator does not get warm
     def _check_no_heat(self, now: datetime) -> None:
         d = self.decision
@@ -722,6 +811,7 @@ class RoomController:
             and self.status_heating()
             and self.manager.boiler.heat_available() is not False     # circuit pump off: no hot water anyway
             and not self.manager.boiler.setback()                     # setback mode: lower flow on purpose
+            and not self.link_problem()               # thermostat does not answer: its "heating" is only a guess
         )
         if not demand:
             self._noheat = None
@@ -1590,6 +1680,7 @@ class RoomController:
             "base_heat": self._base_heat_status(),
             "health": [i.as_dict() for i in self.health.values()],
             "no_heat": self.no_heat,
+            "silent_thermostats": self.link_status(),
             "co2": self.co2,
             "co2_entities": self.co2_entities,
             "pv_ac": self.manager.pv.ac_active(self.area_id),

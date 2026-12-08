@@ -497,3 +497,20 @@ def test_burner_counters_at_gauge_measurement_time():
              {"at": "2026-12-02T07:12:00+00:00", "level": 1990, "bmin": 240, "off": 0}]
     assert reading_rows(snaps, 2.26) == [{"from": snaps[0]["at"], "to": snaps[1]["at"], "hours": 24.0, "fox": 10,
                                           "burner_h": 4.0, "burner": 9.0, "gaps_min": 0}]
+
+
+def test_wood_refill_night_window():
+    """No "Holz nachlegen" at night: 22:00–05:30 Mon–Fri, 22:00–07:30 Sat/Sun and free days."""
+    from datetime import date, datetime
+    from types import SimpleNamespace
+    from custom_components.smartheat.notify import Notifier
+    mgr = SimpleNamespace(store=SimpleNamespace(settings={}), free_days={date(2026, 12, 8): "Mariä Empfängnis"})
+    n = Notifier.__new__(Notifier)
+    n.manager = mgr
+    at = lambda d, hm: datetime(2026, 12, d, *map(int, hm.split(":")))  # noqa: E731  (7.12.2026 = Monday)
+    assert n.wood_night(at(7, "22:00")) and n.wood_night(at(7, "23:59"))
+    assert not n.wood_night(at(7, "21:59"))
+    assert n.wood_night(at(9, "05:29")) and not n.wood_night(at(9, "05:30"))     # Wednesday
+    assert n.wood_night(at(8, "07:00")) and not n.wood_night(at(8, "07:30"))     # public holiday
+    assert n.wood_night(at(12, "07:29")) and not n.wood_night(at(12, "07:30"))   # Saturday
+    assert n.wood_night(at(13, "06:00")) and not n.wood_night(at(14, "06:00"))   # Sunday / Monday

@@ -1019,6 +1019,11 @@ class SmartHeatManager:
             return eid not in room.health
         if kind == "no_heat":
             return room.no_heat is None
+        if kind == "wood_refill":
+            # wood was added (stove heats again, no reminder any more); the oil burner taking over does not count
+            return bool(self.boiler.found and self.boiler.wood_on() and not self.boiler.on("holz_nachlegen"))
+        if kind == "thermostat_silent":
+            return not room.link_problem(eid)
         if kind == "offline":
             st = self.hass.states.get(eid)
             return bool(st and st.state not in ("unavailable", "unknown"))

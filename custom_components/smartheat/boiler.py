@@ -27,9 +27,9 @@ KEYS = {
                "mischer_laufzeit_heute", "uhr_abweichung", "fehler", "e6_fuehler_17", "raum_soll_1",
                "raum_soll_absenk", "ww_soll_bm8", "heizkurve", "heizgrenze_tag", "heizgrenze_nacht",
                "programmschalter", "betriebsart", "brenner_starts", "brenner_laufzeit",
-               "programm", "heizbetrieb", "hk_status", "raum_soll_aktuell"),
+               "programm", "heizbetrieb", "hk_status", "raum_soll_aktuell", "brenner_status"),
     "binary_sensor": ("brenner", "pumpe", "mischer_waermer", "mischer_kaelter", "bm8_0x59", "mischer_alarm",
-                      "holzbetrieb", "e6_0x59"),
+                      "holzbetrieb", "e6_0x59", "holz_nachlegen"),
 }
 OFFLINE_AFTER = timedelta(minutes=30)
 OFF_PROGRAMS = ("Bereitschaft", "Sommerbetrieb")      # control unit: circuit does not heat
@@ -165,6 +165,13 @@ class BoilerMonitor:
                 day["wait_min"] = day.get("wait_min", 0) + 1
                 day.setdefault("wait_first", mod)
                 day["wait_last"] = mod
+        # wood stove burns down (bus service: pump on, stove cooling) -> reminder to add wood
+        if self.on("holz_nachlegen"):
+            if not d.get("wood_refill_at"):
+                d["wood_refill_at"] = now.isoformat()
+                self.manager.async_fire_event("wood_refill", None, stove=self.num("feststoffkessel"))
+        elif d.get("wood_refill_at"):
+            d.pop("wood_refill_at", None)
         # alarms of the bus service
         if self.on("mischer_alarm"):
             if not d.get("mixer_warned"):
@@ -274,6 +281,8 @@ class BoilerMonitor:
             "error": err if err not in BAD and err != "OK" else None,
             "error_hint": self.error_hint() if err not in BAD and err != "OK" else None,
             "wood_on": self.wood_on(),                 # solid fuel pump runs, oil burner locked
+            "wood_refill": bool(self.on("holz_nachlegen")),
+            "burner_status": self.state("brenner_status") if self.state("brenner_status") not in BAD else None,
             "today": {"burner_min": today.get("burner_min", 0), "heat_min": today.get("burner_heat_min", 0),
                       "ww_min": today.get("burner_ww_min", 0), "pump_min": today.get("pump_min", 0)},
             "circuit": {"start": hours[0], "end": hours[1]} if hours else None,

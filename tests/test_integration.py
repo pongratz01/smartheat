@@ -441,6 +441,67 @@ async def test_season_exercise_free_day(hass, setup, freezer):
     assert mgr.house_status()["bleed_last"]
 
 
+async def test_silent_thermostat_is_asked_and_no_false_no_heat(hass, setup, freezer, monkeypatch):
+    """A thermostat that stops answering: SmartHeat asks it (Zigbee2MQTT get), and instead of
+    "radiator does not get warm" it reports the lost connection."""
+    area, calls, client, set_state, ws_factory = setup
+    published, events, notes = [], [], []
+
+    async def _pub(call):
+        published.append(dict(call.data))
+
+    async def _notify(call):
+        notes.append(dict(call.data))
+
+    hass.services.async_register("mqtt", "publish", _pub)
+    hass.services.async_register("notify", "mobile_app_x", _notify)
+    hass.bus.async_listen(f"{DOMAIN}_event", lambda e: events.append(dict(e.data)))
+    hass.states.async_set("sensor.bad_room_temp", "15.8", {"device_class": "temperature", "unit_of_measurement": "°C"})
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 71, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "WC TRV"}],
+        "temperature_sensors": ["sensor.bad_room_temp"], "schedule": flat}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+    await mgr.async_save_settings({"notify_targets": [{"service": "mobile_app_x", "events": ["no_heat"]}],
+                                   "notify_quiet_start": "", "notify_quiet_end": "", "notify_presence": False})
+    set_state("heat", 21.0)
+    await hass.async_block_till_done()
+
+    async def minutes(n, sensor=True):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            if sensor:      # the room sensor keeps reporting, the thermostat does not
+                hass.states.async_set("sensor.bad_room_temp", "15.8", {"device_class": "temperature", "unit_of_measurement": "°C"})
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    gets = lambda: [p for p in published if p["topic"] == "zigbee2mqtt/WC TRV/get"]  # noqa: E731
+    await minutes(55)
+    assert not gets() and not room.link_problem()
+    await minutes(8)                                  # silent for an hour -> asked once
+    assert len(gets()) == 1 and not room.link_problem()
+    await minutes(12)                                 # no answer within 10 min -> connection problem
+    assert room.link_problem("climate.bad_trv")
+    await minutes(60)                                 # would be "not warm" by now: suppressed
+    assert room.no_heat is None and not any(e["type"] == "no_heat" for e in events)
+    assert len(gets()) >= 2                           # asked again every 30 minutes
+    await minutes(20)
+    silent = [e for e in events if e["type"] == "thermostat_silent"]
+    assert len(silent) == 1 and silent[0]["entity_id"] == "climate.bad_trv" and silent[0]["tries"] >= 2
+    assert any("antwortet nicht" in n["title"] for n in notes)
+    st = mgr.rooms_status()[area.id] if hasattr(mgr, "rooms_status") else room.status()
+    assert st["silent_thermostats"][0]["entity_id"] == "climate.bad_trv"
+    # it answers again -> fine again, no new message
+    th = hass.states.get("climate.bad_trv")
+    hass.states.async_set("climate.bad_trv", th.state, th.attributes)
+    await minutes(2)
+    assert not room.link_problem() and room.status()["silent_thermostats"] == []
+    assert mgr.notification_resolved("thermostat_silent", area.id, {"entity_id": "climate.bad_trv"})
+
+
 async def test_sensor_health_and_no_heat(hass, setup, freezer):
     from homeassistant.helpers import device_registry as dr
     area, calls, client, set_state, ws_factory = setup
@@ -477,6 +538,8 @@ async def test_sensor_health_and_no_heat(hass, setup, freezer):
             freezer.tick(timedelta(minutes=1))
             if report:   # device keeps reporting (battery value unchanged) -> alive
                 hass.states.async_set("sensor.bad_dev_batt", "80", {"device_class": "battery"})
+                th = hass.states.get("climate.bad_trv")      # the thermostat reports as well
+                hass.states.async_set("climate.bad_trv", th.state, th.attributes)
             async_fire_time_changed(hass)
             await hass.async_block_till_done()
 
@@ -687,7 +750,12 @@ async def test_v08_energy_pv_profiles_assist(hass, setup, freezer):
     await tick(1)
     st = mgr.energy.status()
     assert st["level"] == 2980 and st["today"] == 20 and st["month_cost"] == 22.0
+    assert st["tank_litres"] is None and st["fill_pct"] is None and st["refill_litres"] is None
     assert any("Heizöl" in n["title"] for n in notes)
+    # tank size: share filled and what can be ordered (up to 95 %)
+    await mgr.async_save_settings({"oil_tank_litres": 5000})
+    st = mgr.energy.status()
+    assert st["fill_pct"] == 59.6 and st["refill_litres"] == 1770 and st["refill_cost"] == round(1770 * 1.1)
     assert hass.states.get("sensor.smartheat_house_oil_consumption").state == "20.0"
 
     # export / import round trip
@@ -1712,6 +1780,9 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     async def tick(minutes=1):
         for _ in range(minutes):
             freezer.tick(timedelta(minutes=1))
+            th = hass.states.get("climate.bad_trv")          # the thermostat keeps reporting
+            if th is not None:
+                hass.states.async_set("climate.bad_trv", th.state, th.attributes)
             async_fire_time_changed(hass)
             await hass.async_block_till_done()
 
@@ -1744,6 +1815,24 @@ async def test_olymp_boiler_via_can_bus(hass, setup, freezer):
     assert not mgr.storage.wood_active()                         # stove still warm, but its pump is off
     boiler(holzbetrieb="on", feststoffkessel=40.0)
     assert mgr.storage.wood_active() and mgr.house_status()["boiler"]["wood_on"] is True
+    # "Holz nachlegen" from the bus service -> one reminder (not repeated while it stays on)
+    ents["holz_nachlegen"] = reg.async_get_or_create("binary_sensor", "mqtt", "olymp_h220_holz_nachlegen",
+                                                     suggested_object_id="olymp_heizung_holz_nachlegen").entity_id
+    mgr.boiler._found_at = None
+    boiler(holz_nachlegen="off")
+    await tick()
+    boiler(holz_nachlegen="on", feststoffkessel=63.0)
+    await tick(3)
+    assert [e["type"] for e in events].count("wood_refill") == 1 and mgr.house_status()["boiler"]["wood_refill"]
+    n = mgr.notifier
+    title, body = n.message("wood_refill", None, {})
+    assert title == "Holz nachlegen" and "63" in body
+    # oil burner took over meanwhile: still delivered (later, on arrival), only the text changes
+    boiler(holzbetrieb="off", holz_nachlegen="off")
+    assert not mgr.notification_resolved("wood_refill", None, {})
+    assert n.message("wood_refill", None, {})[0] == "Holzofen ist ausgegangen"
+    boiler(holzbetrieb="on")                          # wood added again -> reminder obsolete
+    assert mgr.notification_resolved("wood_refill", None, {})
     boiler(holzbetrieb="off")
     # mixer alarm and error code of the bus service -> notifications (once), with what to do
     boiler(mischer_alarm="on")

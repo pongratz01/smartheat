@@ -846,6 +846,7 @@ class SmartHeatPanel extends HTMLElement {
         const ignored = ["unavailable", "stale", "implausible"].includes(i.kind) && (i.role === "temperature" || i.role === "humidity");
         notes.push([i.kind === "battery" ? "warn" : "warn", "alert", `${n}: ${role} prüfen`, `${ent} ${i.text}.${ignored ? " Er wird bei der Regelung vorerst nicht verwendet." : ""}`, id]);
       }
+      for (const t of s.silent_thermostats || []) notes.push(["warn", "alert", `${n}: Thermostat antwortet nicht`, t.unavailable ? `${t.name} ist in Home Assistant nicht erreichbar.` : `${t.name} hat sich seit ${t.last_seen ? new Date(t.last_seen).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "langem"} nicht gemeldet – SmartHeat fragt alle 30 Minuten nach (${t.tries}×). Batterie prüfen oder das Thermostat kurz aufwecken.`, id]);
       if (s.no_heat) notes.push(["bad", "flame", `${n}: Heizkörper wird nicht warm`, `Das Thermostat heizt seit ${s.no_heat.minutes} Minuten, der Raum bleibt bei ${deg(s.no_heat.temp)}. Läuft die Heizung? Ventil fest oder Luft im Heizkörper?`, id]);
       for (const t of s.thermostats || []) {
         if (t.device_push && t.device_push.status === "failed") notes.push(["warn", "alert", `${n}: Zeitplan nicht auf ${t.name} übertragen`, t.device_push.message, id]);
@@ -880,6 +881,7 @@ class SmartHeatPanel extends HTMLElement {
     if (h.tado && h.tado.limited && !h.tado.auto_assist) notes.push(["warn", "alert", "Tado: Tageslimit fast erreicht", `SmartHeat hat heute ${h.tado.writes_today} von ${h.tado.budget} Befehlen an Tado geschickt und spart jetzt kleine Korrekturen ein.`]);
     if (h.season_advice === "start") notes.push(["warn", "flame", "Heizsaison einschalten?", "Die nächsten Tage werden kalt, die Heizsaison ist aber noch aus.", null, "seasonon"]);
     if (h.season_advice === "stop") notes.push(["sage", "sun", "Heizsaison beenden?", "Die nächsten Tage werden warm – die Heizung wird wohl nicht mehr gebraucht.", null, "seasonoff"]);
+    if (h.boiler && h.boiler.wood_refill) notes.push(["warn", "flame", "Holz nachlegen", "Der Holzofen brennt aus. Ohne neues Holz übernimmt in etwa 2 Stunden der Ölbrenner.", null]);
     if (h.exercise_active && h.exercise_reason === "bleed") notes.push(["blue", "rise", `Entlüften läuft – alle Ventile ganz offen bis ${hhmm(h.exercise_until)} Uhr`, "Jetzt kannst du die Heizkörper entlüften. Danach heizen alle Räume wieder nach Plan.", null, "bleedstop"]);
     else if (h.exercise_active) notes.push(["blue", "rise", "Ventilschutz läuft", "Alle Thermostate öffnen gerade für ein paar Minuten ganz, damit die Ventile nicht festsitzen.", null]);
     if (h.summer_active) notes.push(["sage", "sun", "Sommerpause aktiv", `Draußen im Schnitt ${deg(h.outdoor_avg)} – die Heizung bleibt aus.`, null]);
@@ -1660,6 +1662,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         <span class="lbl">Tank-Füllstand (Liter)<small>Mehrere Tanks werden addiert</small></span>
         <div class="checks" style="margin:0">${litreSensors.length ? litreSensors.map((e) => `<label class="tg"><input type="checkbox" data-act="oilpick" value="${esc(e)}" ${(s.oil_entities || []).includes(e) ? "checked" : ""}> ${esc(this.name(e))}</label>`).join("") : `<span class="sub">Kein Sensor mit Einheit „L“ gefunden.</span>`}</div>
         ${sel("oil_time_entity", "Zeitpunkt der Messung", `Oilfox misst einmal am Tag zur selben Uhrzeit (lastMeasurement). Der Vergleich mit dem Brenner nimmt genau diesen Zeitraum – nicht Mitternacht.${h.energy?.measured_entity && !s.oil_time_entity ? ` Erkannt: ${esc(this.name(h.energy.measured_entity))}` : ""}`, isSensor("timestamp"), "automatisch")}
+        ${n("oil_tank_litres", "Tankgröße", "Alle Tanks zusammen – für den Füllstand in Prozent und wie viel nachgefüllt werden kann", "Liter", 'step="100" min="0" max="100000"')}
+        ${n("oil_tank_fill_pct", "Befüllen bis", "Tanks werden meist nur bis etwa 95 % befüllt", "%", 'step="1" min="50" max="100"')}
         ${n("oil_price", "Heizölpreis", "Für die Kostenberechnung", "€ pro Liter", 'step="0.01" min="0.3" max="3"')}
         ${n("oil_warn_litres", "Erinnern ab", "Nachricht „Heizöl wird knapp“", "Liter", 'step="50" min="0"')}
         ${n("oil_warn_days", "… oder wenn es nur noch so lange reicht", "", "Tage", 'min="1" max="120"')}
@@ -1798,7 +1802,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         <div class="ovsys">${sto.configured ? `<div class="ovtank"><i style="height:${Math.max(6, Math.min(100, ((sto.mean ?? sto.top ?? 20) - 20) / 55 * 100))}%;background:linear-gradient(${waterColor(sto.top)},${waterColor(sto.bottom ?? sto.top)})"></i></div>
           <div class="sub">Speicher ${deg(sto.top)} / ${deg(sto.bottom)}<br>${sto.kwh != null ? `${num(sto.kwh)} kWh gespeichert` : ""}${sto.wood_on ? "<br><b class='heat'>Holzofen brennt</b>" : ""}${b.vorlauf_ist != null ? `<br>Vorlauf ${deg(b.vorlauf_ist)}` : ""}</div>` : ""}</div>`, b.burner || sto.wood_on ? "ovhot" : "") : "",
       e.configured ? tile("energy", "drop", "Heizöl", `${big(e.level != null ? `${Math.round(e.level).toLocaleString("de-DE")} l` : "–", `${e.today != null ? `heute ${num(e.today)} l` : ""}${e.month_cost != null ? ` · Monat ${euro(e.month_cost)}` : ""}`)}
-        ${e.level != null ? `<div class="ovbar"><i style="width:${Math.min(100, e.level / 30)}%"></i></div>` : ""}<div class="sub">${e.reach_days ? `reicht noch ~${e.reach_days} Tage` : ""}${e.check && e.check.state === "ok" ? " · ✓ passt zum Oilfox" : e.check && e.check.state === "mismatch" ? " · <b class='warnc'>passt nicht zum Oilfox</b>" : ""}</div>`) : "",
+        ${e.fill_pct != null ? `<div class="ovbar"><i style="width:${e.fill_pct}%"></i></div>` : ""}<div class="sub">${e.reach_days ? `reicht noch ~${e.reach_days} Tage` : ""}${e.check && e.check.state === "ok" ? " · ✓ passt zum Oilfox" : e.check && e.check.state === "mismatch" ? " · <b class='warnc'>passt nicht zum Oilfox</b>" : ""}</div>`) : "",
       acUnits.length ? tile(this.isAdmin ? "settings:ac" : "energy", "ac", "Klimaanlagen", acUnits.map((u) => `<div class="ovac"><span>${esc(u.name)}</span><b class="${u.mode === "cool" ? "cool" : u.reason ? "heat" : ""}">${acTxt(u)}</b>
         <span class="sub">${u.power_now ? `${Math.round(u.power_now)} W` : u.power_entity_used ? "0 W" : ""}${u.today_measured && u.today_measured.total ? ` · heute ${num(u.today_measured.total)} kWh` : ""}</span></div>`).join(""), "") : "",
       h.pv && h.pv.enabled ? tile(this.isAdmin ? "settings:pv" : "energy", "sun", "Sonnenstrom", `${big(h.pv.surplus ? `${Math.round(h.pv.surplus)} W` : "0 W", "Überschuss gerade")}<div class="sub">${h.pv.running && h.pv.running.length ? `<b class="heat">nutzt: ${h.pv.running.map((c) => (c === "rod" ? "Heizstab" : "Klimaanlage")).join(", ")}</b>` : esc(h.pv.blocked || "nichts zu tun")}</div>`) : "",
@@ -1878,7 +1882,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
         const extra = kind === "boiler" && b.found ? `<text x="${cx}" y="${cy + 14}" text-anchor="middle" class="fptemp" style="font-size:${fs * 1.2}px">${b.kessel_ist != null ? `Kessel ${Math.round(b.kessel_ist)}°` : ""}</text>
             <text x="${cx}" y="${cy + 14 + fs * 1.1}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px;${b.burner ? "fill:#e8590c;font-weight:600" : ""}">${b.online ? (b.burner ? "Brenner läuft" : "Brenner aus") : "keine Daten"}${h.storage && h.storage.wood_on ? " · Holz brennt" : ""}</text>`
           : kind === "tank" && e.level != null ? `<text x="${cx}" y="${cy + 14}" text-anchor="middle" class="fptemp" style="font-size:${fs * 1.2}px">${Math.round(e.level).toLocaleString("de-DE")} l</text>
-            <text x="${cx}" y="${cy + 14 + fs * 1.1}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px">Heizöl${e.reach_days ? ` · ~${e.reach_days} Tage` : ""}</text>` : "";
+            <text x="${cx}" y="${cy + 14 + fs * 1.1}" text-anchor="middle" class="fpsub" style="font-size:${fs * 0.8}px">Heizöl${e.fill_pct != null ? ` · ${Math.round(e.fill_pct)} %` : ""}${e.reach_days ? ` · ~${e.reach_days} Tage` : ""}</text>` : "";
         inner = `<polygon points="${poly}" fill="url(#fpHatch)"/><text x="${cx}" y="${cy - (extra ? 8 : 0)}" text-anchor="middle" class="fpname fpunheated" style="font-size:${fs * 0.85}px">${esc(name)}</text>${extra}`;
       }
       // Heizkörper
@@ -2037,13 +2041,14 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
     const label = (x, y, title, value, sub, anchor = "start") => `<text x="${x}" y="${y}" text-anchor="${anchor}" class="syslbl">${title}</text>
       <text x="${x}" y="${y + 22}" text-anchor="${anchor}" class="sysval">${value}</text>${sub ? `<text x="${x}" y="${y + 40}" text-anchor="${anchor}" class="syssub">${sub}</text>` : ""}`;
     const led = (x, y, lit, col, txt) => `<circle cx="${x}" cy="${y}" r="6" fill="${lit ? col : "#9aa1a9"}" ${lit ? `class="sysled"` : ""}/><text x="${x + 11}" y="${y + 4}" class="sysled-t">${txt}</text>`;
-    const tankLevel = e.level != null ? Math.max(0, Math.min(1, e.level / 3000)) : null;
+    const tankLevel = e.fill_pct != null ? Math.max(0, Math.min(1, e.fill_pct / 100)) : null;   // needs the tank size (Einstellungen → Energie)
     const mixArrow = b.mixer === "warmer" ? "▲ wärmer" : b.mixer === "colder" ? "▼ kälter" : "";
     const state = [
       !b.found ? `<span class="badge">Kessel nicht verbunden – nur Speicher und Holzofen</span>` : !on ? `<span class="badge warnb">Keine Daten vom Kessel</span>` : "",
       b.mixer_alarm ? `<span class="badge badb">Mischer reagiert nicht</span>` : "", b.error ? `<span class="badge badb" title="${esc(b.error_hint || "")}">${esc(b.error)}</span>` : "",
       burner ? `<span class="badge warnb">Ölbrenner läuft</span>` : on ? `<span class="badge">Ölbrenner aus</span>` : "",
       wood ? `<span class="badge warnb">Holzofen brennt</span>` : "",
+      b.wood_refill ? `<span class="badge badb">Holz nachlegen</span>` : "",
       pump ? `<span class="badge ok">Heizkreis läuft</span>` : on ? `<span class="badge">Heizkreis aus</span>` : "",
       rod ? `<span class="badge warnb">Heizstab an (Sonnenstrom)</span>` : "",
       on && b.dhw_active === false ? `<span class="badge">Warmwasser-Ladung gesperrt (Zeitprogramm)</span>` : on && b.dhw_active ? `<span class="badge ok">Warmwasser-Ladung frei</span>` : "",
@@ -2152,7 +2157,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       ${tankLevel != null ? `<clipPath id="sysOil"><rect x="737" y="412" width="226" height="146" rx="28"/></clipPath><rect x="737" y="${412 + 146 * (1 - tankLevel)}" width="226" height="${146 * tankLevel}" fill="#c9a94e" opacity=".55" clip-path="url(#sysOil)"/>` : ""}
       <text x="850" y="462" text-anchor="middle" class="syslbl">Heizöl</text>
       <text x="850" y="490" text-anchor="middle" class="sysval">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</text>
-      <text x="850" y="512" text-anchor="middle" class="syssub">${e.today != null ? `heute ${num(e.today)} l` : ""}${e.reach_days ? ` · reicht ~${e.reach_days} Tage` : ""}</text>
+      <text x="850" y="512" text-anchor="middle" class="syssub">${e.fill_pct != null ? `${Math.round(e.fill_pct)} % voll · ` : ""}${e.today != null ? `heute ${num(e.today)} l` : ""}${e.reach_days ? ` · reicht ~${e.reach_days} Tage` : ""}</text>
+      ${e.refill_litres != null ? `<text x="850" y="532" text-anchor="middle" class="syssub">passen noch ~${e.refill_litres.toLocaleString("de-DE")} l hinein</text>` : e.level != null && e.tank_litres == null ? `<text x="850" y="532" text-anchor="middle" class="syssub">Tankgröße unter Einstellungen → Energie eintragen</text>` : ""}
       <text x="485" y="618" text-anchor="middle" class="syslbl">Heizschrank · 220 l Pufferspeicher</text>
     </svg>`;
     return { state, svg };
@@ -2265,7 +2271,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       ${sto.configured ? this._storageCard(sto) : ""}
       ${e.configured ? `<div class="card"><span class="h2">Heizöl</span>
         <div class="kv" style="margin-top:12px">
-          <div><div class="k">Im Tank</div><div class="v">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}</div>${e.level_now != null && e.level_gauge != null ? `<div class="sub">Oilfox zuletzt ${Math.round(e.level_gauge).toLocaleString("de-DE")} l, seither laut Brenner verbraucht</div>` : ""}</div>
+          <div><div class="k">Im Tank</div><div class="v">${e.level != null ? Math.round(e.level).toLocaleString("de-DE") + " l" : "–"}${e.fill_pct != null ? ` <span class="sub">(${Math.round(e.fill_pct)} % von ${Math.round(e.tank_litres).toLocaleString("de-DE")} l)</span>` : ""}</div>${e.level_now != null && e.level_gauge != null ? `<div class="sub">Oilfox zuletzt ${Math.round(e.level_gauge).toLocaleString("de-DE")} l, seither laut Brenner verbraucht</div>` : ""}</div>
+          <div><div class="k">Nachfüllen</div><div class="v">${e.refill_litres != null ? `~${e.refill_litres.toLocaleString("de-DE")} l` : "–"}</div><div class="sub">${e.refill_litres != null ? `passen bis ${this.config.settings.oil_tank_fill_pct || 95} % hinein${e.refill_cost ? ` · ca. ${e.refill_cost.toLocaleString("de-DE")} €` : ""}` : "Tankgröße unter Einstellungen → Energie eintragen"}</div></div>
           <div><div class="k">Reicht bei diesem Wetter</div><div class="v">${e.reach_days ? `~${e.reach_days} Tage` : "wird gelernt"}</div>${e.reach_date ? `<div class="sub">bis ca. ${new Date(e.reach_date).toLocaleDateString("de-DE", { day: "numeric", month: "long" })}</div>` : ""}</div>
           <div><div class="k">Heute</div><div class="v">${num(e.today)} l</div>${e.source === "burner" ? `<div class="sub">aus der Brennerlaufzeit (${num(e.burner_lph)} l/h)</div>` : ""}</div>
           <div><div class="k">Dieser Monat</div><div class="v">${num(e.month)} l</div><div class="sub">${euro(e.month_cost)}</div></div>
@@ -2377,7 +2384,7 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
           ${t ? `<button class="btn ghost" data-act="ntest" data-svc="${esc(svc)}">Test senden</button> <button class="btn ghost" data-act="ntestc" data-svc="${esc(svc)}">Kritisch testen</button>` : ""}
           <label class="switch"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" ${t ? "checked" : ""}><span></span></label></div>
         ${who}
-        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) || (({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low" })[k] && t.events.includes(({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low" })[k]) && !(t.events_off || []).includes(k)) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
+        ${t ? `<div class="checks">${evKeys.map((k) => `<label class="tg"><input type="checkbox" data-act="ntarget" data-svc="${esc(svc)}" data-ev="${k}" ${t.events.includes(k) || (({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low", wood_refill: "no_heat", thermostat_silent: "no_heat" })[k] && t.events.includes(({ boiler_error: "no_heat", boiler_mixer: "no_heat", boiler_offline: "no_heat", oil_mismatch: "oil_low", wood_refill: "no_heat", thermostat_silent: "no_heat" })[k]) && !(t.events_off || []).includes(k)) ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div>` : ""}</div>`;
     };
     return `<div class="card"><span class="h2">Benachrichtigungen</span>
       <p class="hint">Wähle Gruppen oder einzelne Handys und welche Nachrichten sie bekommen. Wer in mehreren gewählten Gruppen ist, bekommt jede Nachricht trotzdem nur einmal. Nachrichten verschwinden vom Handy, sobald sich das Thema erledigt hat. Manche haben einen Knopf zum direkten Antworten, z. B. „Kein Fenster offen“, „Doch jemand da“, „Komme nicht heim“ oder „Heizsaison einschalten“.</p>
@@ -2403,6 +2410,8 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       <div class="rows" style="margin-top:14px">
         <span class="lbl">Ruhezeit<small>Leer lassen = keine Ruhezeit. Kritische Benachrichtigungen kommen trotzdem.</small></span>
         <span><input type="time" data-act="gset" data-k="notify_quiet_start" value="${esc(s.notify_quiet_start)}"> bis <input type="time" data-act="gset" data-k="notify_quiet_end" value="${esc(s.notify_quiet_end)}"> Uhr</span>
+        <span class="lbl">„Holz nachlegen“ nicht nachts<small>Bis zur ersten Uhrzeit Mo–Fr, bis zur zweiten Sa/So, an Feiertagen und freien Tagen. Nachts wird die Erinnerung verworfen und auch am Morgen nicht nachgeholt.</small></span>
+        <span>ab <input type="time" data-act="gset" data-k="wood_refill_night_start" value="${esc(s.wood_refill_night_start || "22:00")}"> bis <input type="time" data-act="gset" data-k="wood_refill_night_end" value="${esc(s.wood_refill_night_end || "05:30")}"> / <input type="time" data-act="gset" data-k="wood_refill_night_end_free" value="${esc(s.wood_refill_night_end_free || "07:30")}"> Uhr</span>
         <span class="lbl">„Fenster zu lange offen“ nach</span><span><input type="number" data-act="gset" data-k="window_long_minutes" value="${esc(s.window_long_minutes)}" min="5" max="240" step="5"> Minuten</span>
         <span class="lbl">„Batterie fast leer“ ab</span><span><input type="number" data-act="gset" data-k="battery_low" value="${esc(s.battery_low)}" min="5" max="50" step="5"> %</span>
       </div></div>`;

@@ -53,11 +53,11 @@ Unterstützt werden:
 - Seite „Heizsystem“: gezeichnete Anlage mit Kessel, Speicher, Holzofen, Mischer, Pumpe, Warmwasser und Bedienmodul (Betriebsart, Heiz-/Absenkbetrieb)
 - Brennerzeit, Starts und Pumpenzeit je Tag; Öl direkt aus der Brennerlaufzeit
 - Empfohlene Heizzeiten für das Bedienmodul, abgeleitet aus den Heizplänen der Räume, und ein Hinweis, wenn Räume auf den Heizkreis warten
-- Meldungen bei Kesselfehler, Mischer-Alarm oder wenn die Kesseldaten ausbleiben
+- Meldungen bei Kesselfehler, Mischer-Alarm oder wenn die Kesseldaten ausbleiben; Erinnerung „Holz nachlegen“, wenn der Holzofen ausbrennt (nicht nachts)
 - SmartHeat verstellt am Kessel nichts
 
 **Heizöl**
-- Tank-Sensoren (z. B. Oilfox): Verbrauch pro Tag, Nachfüllungen, Kosten, Verbrauch je Heizgradtag, Reichweite mit Wettervorhersage, Erinnerung
+- Tank-Sensoren (z. B. Oilfox) und Tankgröße: Füllstand in Prozent, wie viel nachgefüllt werden kann, Verbrauch pro Tag, Nachfüllungen, Kosten, Verbrauch je Heizgradtag, Reichweite mit Wettervorhersage, Erinnerung
 - Mit Kesseldaten: Öl aus Brennerminuten × Liter je Stunde, laufend mit dem Tank-Sensor abgeglichen
 - Oilfox misst einmal am Tag zur selben Uhrzeit. Deshalb zählt SmartHeat die Brennerminuten genau bis zum Messzeitpunkt (`lastMeasurement`), nicht bis Mitternacht. Beide Seiten vergleichen so denselben Zeitraum.
 
@@ -72,7 +72,7 @@ Unterstützt werden:
 **Raumklima & Überwachung**
 - Lüftungsempfehlung (Feuchte innen/außen, CO₂), Schimmelrisiko (DIN 4108-2)
 - Sensor-Check (erreichbar, Lebenszeichen je Gerät, plausibel, Batterie), Fallback auf Thermostat-Temperatur
-- „Heizkörper wird nicht warm“, Hinweis auf langsam aufheizende Räume (hydraulischer Abgleich)
+- „Heizkörper wird nicht warm“ (nur wenn das Thermostat auch erreichbar ist), „Thermostat antwortet nicht“ mit automatischer Nachfrage, Hinweis auf langsam aufheizende Räume (hydraulischer Abgleich)
 - Warnung „Fenster offen – es regnet/schneit“, Vorschlag zum Ein-/Ausschalten der Heizsaison
 
 **Bedienung & Benachrichtigungen**

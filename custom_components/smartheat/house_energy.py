@@ -204,7 +204,8 @@ class EnergyTracker:
         sent = self.data.get("warned")
         if low and not sent:
             self.data["warned"] = now.date().isoformat()
-            self.manager.async_fire_event("oil_low", None, litres=round(st["level"]), days=st["reach_days"])
+            self.manager.async_fire_event("oil_low", None, litres=round(st["level"]), days=st["reach_days"],
+                                          refill=st["refill_litres"])
         elif not low and sent:
             self.data.pop("warned", None)
 
@@ -225,9 +226,16 @@ class EnergyTracker:
         reach = reach_days(level, days, fc_hdd)
         lph = litres_per_hdd(days)
         fc_litres = round(sum(d["litres"] for d in outlook), 1) if outlook and lph else None
+        tank = float(s.get("oil_tank_litres") or 0)
+        fill_max = tank * float(s.get("oil_tank_fill_pct") or 95) / 100 if tank > 0 else None
         return {
             "configured": bool(s.get("oil_entities")),
             "level": level,
+            # tank size: share filled and how much can be ordered (tanks are filled up to ~95 %)
+            "tank_litres": tank or None,
+            "fill_pct": round(min(100.0, max(0.0, level / tank * 100)), 1) if tank > 0 and level is not None else None,
+            "refill_litres": max(0, int((fill_max - level) // 10 * 10)) if fill_max and level is not None else None,
+            "refill_cost": round(max(0, int((fill_max - level) // 10 * 10)) * price) if fill_max and level is not None else None,
             "reach_days": round(reach) if reach else None,
             "reach_date": (today + timedelta(days=reach)).isoformat() if reach else None,
             "today": oil([today.isoformat()]),

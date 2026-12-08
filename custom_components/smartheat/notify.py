@@ -46,6 +46,8 @@ EVENT_KINDS = {
     "boiler_mixer": timedelta(hours=12),
     "boiler_offline": timedelta(hours=12),
     "oil_mismatch": timedelta(days=7),
+    "wood_refill": timedelta(minutes=30),   # once per burn-down (the boiler monitor fires on the edge)
+    "thermostat_silent": timedelta(hours=12),
 }
 EVENT_LABELS = {
     "window_long": "Fenster zu lange offen",
@@ -72,9 +74,14 @@ EVENT_LABELS = {
     "boiler_mixer": "Heizkreis-Mischer reagiert nicht",
     "boiler_offline": "Keine Daten vom Kessel",
     "oil_mismatch": "Ölrechnung passt nicht zum Tankstand",
+    "wood_refill": "Holz nachlegen",
+    "thermostat_silent": "Thermostat antwortet nicht",
 }
 # Added later: delivered where "no_heat" (heating problems) is on, unless switched off explicitly
-NEW_KINDS = {"boiler_error": "no_heat", "boiler_mixer": "no_heat", "boiler_offline": "no_heat", "oil_mismatch": "oil_low"}
+NEW_KINDS = {"boiler_error": "no_heat", "boiler_mixer": "no_heat", "boiler_offline": "no_heat", "oil_mismatch": "oil_low",
+             "wood_refill": "no_heat", "thermostat_silent": "no_heat"}
+# Own night instead of the general quiet hours: not sent at night, and dropped (stale next morning)
+NIGHT_DROP = {"wood_refill"}
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
 # Delivered to everybody, also when away (they concern the absent people themselves)
 ALWAYS_SEND = {"away", "returning", "weekly_report", "oil_low", "oil_refill", "oil_mismatch"}
@@ -144,6 +151,28 @@ class Notifier:
                 f"Das Thermostat heizt seit {data.get('minutes')} Minuten, aber der Raum bleibt bei {_fmt(data.get('temp', 0))} °C. "
                 "Läuft die Heizung (Kessel/Wärmepumpe)? Ventil fest oder Luft im Heizkörper?"
             )
+        if kind == "wood_refill":
+            b = self.manager.boiler
+            stove = b.num("feststoffkessel") if b.found else None
+            if b.found and b.wood_on() is False:
+                return "Holzofen ist ausgegangen", (
+                    "Der Holzofen hat ausgebrannt, jetzt heizt wieder der Ölbrenner. "
+                    "Holz nachlegen, wenn du mit Holz weiterheizen willst.")
+            temp = f" (Ofen {_fmt(stove)} °C)" if stove is not None else ""
+            return "Holz nachlegen", (
+                f"Der Holzofen brennt aus{temp}. Bitte Holz nachlegen – sonst übernimmt in etwa 2 Stunden der Ölbrenner.")
+        if kind == "thermostat_silent":
+            last = data.get("last_seen")
+            when = ""
+            if last and (t := dt_util.parse_datetime(last)):
+                t = dt_util.as_local(t)
+                day = "heute" if t.date() == dt_util.now().date() else "gestern" if (dt_util.now().date() - t.date()).days == 1 else t.strftime("%d.%m.")
+                when = f" Letzte Meldung: {day} um {t.strftime('%H:%M')} Uhr."
+            tried = " SmartHeat hat es mehrmals neu angefragt – ohne Antwort." if data.get("tries") else ""
+            return f"Thermostat {self._room(area_id)} antwortet nicht", (
+                f"{data.get('name') or 'Das Thermostat'} meldet sich nicht mehr.{when}{tried} "
+                "Bitte Batterie prüfen und das Thermostat kurz aufwecken (Taste drücken). Hilft das nicht: neu koppeln "
+                "oder einen Zigbee-Router näher dazustellen. Bis dahin meldet SmartHeat für diesen Raum kein „wird nicht warm“.")
         if kind == "boiler_error":
             hint = str(data.get("hint") or "").strip()
             return "Kessel meldet einen Fehler", (
@@ -167,7 +196,8 @@ class Notifier:
         if kind == "oil_low":
             days = data.get("days")
             reach = f" – reicht bei diesem Wetter noch etwa {days} Tage" if days else ""
-            return "Heizöl wird knapp", f"Noch etwa {data.get('litres')} Liter im Tank{reach}. Zeit zum Bestellen."
+            fits = f" In den Tank passen jetzt etwa {data['refill']:,} Liter.".replace(",", ".") if data.get("refill") else ""
+            return "Heizöl wird knapp", f"Noch etwa {data.get('litres')} Liter im Tank{reach}. Zeit zum Bestellen.{fits}"
         if kind == "hot_water_low":
             return "Warmwasser wird knapp", f"Oben im Speicher sind nur noch {_fmt(data.get('temp', 0))} °C – Duschen und Baden reicht eventuell nicht mehr lange."
         if kind == "rain_window":
@@ -202,6 +232,17 @@ class Notifier:
             when = f" – Ankunft in etwa {round(eta)} Minuten" if eta else ""
             return "Willkommen zurück", f"{data.get('name')} ist auf dem Heimweg{when}. Die Heizung startet."
         return None
+
+    def wood_night(self, now: datetime) -> bool:
+        """22:00–05:30 (Mon–Fri) / 22:00–07:30 (Sat, Sun, public holidays and other free days)."""
+        st = self.settings
+        start = parse_hm(st.get("wood_refill_night_start") or "22:00")
+        m = now.hour * 60 + now.minute
+        if m >= start:
+            return True
+        free = now.weekday() >= 5 or now.date() in (getattr(self.manager, "free_days", None) or {})
+        end = parse_hm(st.get("wood_refill_night_end_free" if free else "wood_refill_night_end") or ("07:30" if free else "05:30"))
+        return m < end
 
     def _quiet(self, now: datetime) -> bool:
         start, end = self.settings.get("notify_quiet_start"), self.settings.get("notify_quiet_end")
@@ -308,6 +349,10 @@ class Notifier:
         """'send', 'queue' or 'drop' for one device."""
         if self.critical(kind):
             return "send"          # errors: at once, to everybody subscribed, also in quiet hours
+        if kind in NIGHT_DROP:
+            if self.wood_night(dt_util.now()):
+                return "drop"
+            quiet = False          # own night instead of the general quiet hours
         if not self.settings.get("notify_presence", True) or person is None:
             home = True
         else:
@@ -387,9 +432,12 @@ class Notifier:
                 ):
                     del items[k]
                     continue
+                if item["kind"] in NIGHT_DROP and self.wood_night(now):
+                    del items[k]              # a reminder from the evening is pointless next morning
+                    continue
                 person = self.person_for(dev)
                 home = person is None or self.is_home(person) is not False
-                if not home or (quiet and item["kind"] != "window_long"):
+                if not home or (quiet and item["kind"] not in ("window_long", *NIGHT_DROP)):
                     continue
                 msg = self.message(item["kind"], item["area_id"], item["data"])
                 del items[k]

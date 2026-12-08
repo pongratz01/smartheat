@@ -85,6 +85,10 @@ DEFAULT_SETTINGS = {
     "health_stale_hours_sensor": 3,       # temperature / humidity sensors
     "health_stale_hours_window": 26,      # contact sensors report rarely
     "health_stale_hours_thermostat": 6,
+    "thermostat_silent_minutes": 120,     # no answer from a thermostat: ask again, then tell
+    "wood_refill_night_start": "22:00",   # "Holz nachlegen" not at night
+    "wood_refill_night_end": "05:30",     # Mon–Fri
+    "wood_refill_night_end_free": "07:30",  # Sat, Sun, public holidays, free days
     "no_heat_minutes": 90,                # radiator does not get warm
     # weekly report
     "weekly_report_day": "sun",
@@ -94,6 +98,8 @@ DEFAULT_SETTINGS = {
     "oil_time_entity": "",         # timestamp of the gauge's measurement ("" = found on the gauge's device)
     "oil_price": 1.00,             # €/l
     "oil_refill_threshold": 50,    # litres rise = refill
+    "oil_tank_litres": 0,          # size of the tank(s) in litres (0 = not set)
+    "oil_tank_fill_pct": 95,       # tanks may be filled up to this share
     "oil_warn_litres": 500,
     "oil_warn_days": 21,
     "hdd_base": 15.0,

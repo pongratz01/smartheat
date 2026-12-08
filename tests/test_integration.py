@@ -592,6 +592,50 @@ async def test_aqara_radiator_warm_valve_alarm_and_silence(hass, setup, freezer)
     assert [e for e in events if e["type"] == "thermostat_silent"][0]["tries"] == 0
 
 
+async def test_aqara_valve_detection_kept_off(hass, setup, freezer):
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+    area, calls, client, set_state, ws_factory = setup
+    published = []
+
+    async def _pub(call):
+        published.append(dict(call.data))
+
+    hass.services.async_register("mqtt", "publish", _pub)
+    await client.send_json({"id": 73, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "WC TRV"}]}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    reg = er.async_get(hass)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    dev_id = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id,
+                                                    identifiers={("mqtt", "zigbee2mqtt_0xabc")}, name="WC TRV").id
+    reg.async_update_entity("climate.bad_trv", device_id=dev_id)
+    vd = reg.async_get_or_create("switch", "mqtt", "0xabc_valve_detection_zigbee2mqtt", device_id=dev_id,
+                                 suggested_object_id="wc_trv_valve_detection").entity_id
+    off = {"topic": "zigbee2mqtt/WC TRV/set", "payload": '{"valve_detection": "OFF"}'}
+
+    async def minutes(n):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    hass.states.async_set(vd, "on")
+    await minutes(2)
+    assert published.count(off) == 1                        # found on -> switched off
+    hass.states.async_set(vd, "off")
+    await minutes(40)
+    assert published.count(off) == 1                        # stays off -> nothing to do
+    hass.states.async_set(vd, "on")                         # someone switched it on again
+    await minutes(31)
+    assert published.count(off) == 2
+    await mgr.async_save_settings({"aqara_valve_detection_off": False})
+    await minutes(61)
+    assert published.count(off) == 2                        # setting off: SmartHeat leaves it alone
+
+
 async def test_sensor_health_and_no_heat(hass, setup, freezer):
     from homeassistant.helpers import device_registry as dr
     area, calls, client, set_state, ws_factory = setup

@@ -1,5 +1,9 @@
 # SmartHeat – Änderungen
 
+## 0.28.4
+
+- Aqara E1: Die eingebaute Ventilerkennung („Valve detection“) meldet oft fälschlich ein Problem, wenn ein Raum langsam warm wird – z. B. nach der Nachtabsenkung. SmartHeat prüft den Heizkörper selbst (Temperatur am Ventil) und hält die Ventilerkennung jetzt ausgeschaltet: Alle 30 Minuten wird nachgesehen und sie bei Bedarf wieder ausgeschaltet. Abschaltbar unter Einstellungen → Sensor-Check („Aqara: Ventilerkennung ausgeschaltet halten“).
+
 ## 0.28.3
 
 - **Aqara „Problem“ (Ventilerkennung) wird erkannt:** Meldet ein Aqara-Thermostat 20 Minuten lang ein Problem, kommt statt „Heizkörper wird nicht warm“ eine eigene Meldung „Thermostat meldet ein Ventilproblem“ – mit Uhrzeit, Temperatur am Ventil und was zu tun ist. SmartHeat startet dabei automatisch eine neue Kalibrierung („Calibrate“, höchstens einmal am Tag; abschaltbar unter Einstellungen → Sensor-Check). Ist das Problem 30 Minuten weg, ist alles wieder normal. Hinweis auch im Panel beim Raum.

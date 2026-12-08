@@ -155,6 +155,7 @@ class RoomController:
         self.no_heat: dict | None = None
         self._links: dict[str, dict] = {}            # thermostats that do not answer
         self._valve: dict[str, dict] = {}            # thermostats reporting a valve problem (Aqara)
+        self._vd_next: dict[str, datetime] = {}      # next check of the Aqara valve detection switch
         self._drop_until: datetime | None = None
         self._drop_ignore_until: datetime | None = None
         self._episode: dict | None = None
@@ -580,6 +581,7 @@ class RoomController:
         self._check_health(now)
         await self._check_links(now)
         await self._check_valves(now)
+        await self._valve_detection_off(now)
         self._check_no_heat(now)
         await self._auto_calibrate(now)
         await self._feed_external_temperature(now)
@@ -894,6 +896,28 @@ class RoomController:
                         _LOGGER.debug("SmartHeat could not start calibration of %s: %s", eid, err)
             self.manager.async_fire_event("valve_problem", self.area_id, entity_id=eid, name=self._thermo_name(eid),
                                           since=info["since"], calibrated=calibrated, radiator=self.radiator_temp())
+
+    async def _valve_detection_off(self, now: datetime) -> None:
+        """Aqara E1 "Valve detection" raises false alarms when a room heats up slowly (e.g. after the
+        night setback). SmartHeat checks the radiator itself (temperature at the valve) – so keep the
+        thermostat's own detection switched off: checked every 30 minutes, switched off again if needed."""
+        if not self.settings.get("aqara_valve_detection_off", True):
+            return
+        for therm in self.cfg.get("thermostats", []):
+            eid, name = therm["entity_id"], therm.get("z2m_name")
+            if therm.get("kind") != "aqara_e1" or not name:
+                continue
+            if now < self._vd_next.get(eid, now - timedelta(seconds=1)):
+                continue
+            self._vd_next[eid] = now + timedelta(minutes=30)
+            state = self._thermo_value(eid, "valve_detection", "switch")
+            if not self._truthy(state):
+                continue                       # off (or unknown: nothing to switch)
+            try:
+                await self._publish(f"{self.settings['z2m_base_topic']}/{name}/set", {"valve_detection": "OFF"})
+                _LOGGER.info("SmartHeat: valve detection of %s switched off", eid)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("SmartHeat could not switch off valve detection of %s: %s", eid, err)
 
     def store_get(self, key: str, eid: str):
         return (self.manager.store.runtime.get(key) or {}).get(eid)

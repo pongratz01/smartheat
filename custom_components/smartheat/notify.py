@@ -147,9 +147,12 @@ class Notifier:
             extra = " SmartHeat nutzt bis dahin die Temperatur des Thermostats." if data.get("role") == "temperature" and data.get("problem") in ("unavailable", "stale", "implausible") else ""
             return f"{room}: {data.get('role_label', 'Sensor')} prüfen", f"{data.get('name')} {data.get('text')}.{extra}"
         if kind == "no_heat":
+            rad = data.get("radiator")
+            at_valve = f" Am Ventil misst das Thermostat nur {_fmt(rad)} °C." if rad is not None else ""
+            hint = ("Das Thermostat meldet selbst ein Ventilproblem – bitte neu kalibrieren (Calibrate) oder Sitz am Ventil prüfen."
+                    if data.get("valve_alarm") else "Läuft die Heizung (Kessel/Wärmepumpe)? Ventil fest oder Luft im Heizkörper?")
             return f"{room}: Heizkörper wird nicht warm", (
-                f"Das Thermostat heizt seit {data.get('minutes')} Minuten, aber der Raum bleibt bei {_fmt(data.get('temp', 0))} °C. "
-                "Läuft die Heizung (Kessel/Wärmepumpe)? Ventil fest oder Luft im Heizkörper?"
+                f"Das Thermostat heizt seit {data.get('minutes')} Minuten, aber der Raum bleibt bei {_fmt(data.get('temp', 0))} °C.{at_valve} {hint}"
             )
         if kind == "wood_refill":
             b = self.manager.boiler

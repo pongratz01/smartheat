@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.28.2
+
+- „Heizkörper wird nicht warm“ genauer: Das Aqara E1 misst am Ventil selbst eine Temperatur (Gerätetemperatur). Liegt sie deutlich über der Raumtemperatur (≥ 8 K), kommt heißes Wasser an – der Heizkörper ist warm, der Raum heizt nur langsam. Dann gibt es keine Meldung mehr. Kommt doch eine, nennt sie den Wert am Ventil, und wenn das Thermostat selbst ein Ventilproblem meldet (Ventilerkennung), den Hinweis „neu kalibrieren“.
+- Aqara E1: Zigbee2MQTT kann seine Werte nicht auf Anfrage lesen. SmartHeat schickt dem E1 daher keine Nachfrage mehr und beurteilt die Verbindung nur nach seinen eigenen Meldungen („antwortet nicht“ nach 2 Stunden Funkstille, Meldung nach 3 Stunden).
+
 ## 0.28.1
 
 - Panel und Dashboard-Karten nach langer Zeit im Hintergrund: statt „SmartHeat konnte nicht geladen werden: [object Object]“ erscheint kurz „Verbindung zu Home Assistant wird wiederhergestellt …“, und SmartHeat lädt von selbst neu, sobald die Verbindung zurück ist (auch beim Zurückwechseln in den Tab). Nach einer Unterbrechung werden die Werte frisch geholt, damit nichts Veraltetes stehen bleibt.

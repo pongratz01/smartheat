@@ -441,6 +441,10 @@ async def test_season_exercise_free_day(hass, setup, freezer):
     assert mgr.house_status()["bleed_last"]
 
 
+def now_seen_gap(room):
+    return (dt_util.utcnow() - room._thermo_seen("climate.bad_trv")).total_seconds() / 60
+
+
 async def test_silent_thermostat_is_asked_and_no_false_no_heat(hass, setup, freezer, monkeypatch):
     """A thermostat that stops answering: SmartHeat asks it (Zigbee2MQTT get), and instead of
     "radiator does not get warm" it reports the lost connection."""
@@ -459,7 +463,7 @@ async def test_silent_thermostat_is_asked_and_no_false_no_heat(hass, setup, free
     hass.states.async_set("sensor.bad_room_temp", "15.8", {"device_class": "temperature", "unit_of_measurement": "°C"})
     flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
     await client.send_json({"id": 71, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
-        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "WC TRV"}],
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "sonoff_trvzb", "z2m_name": "WC TRV"}],
         "temperature_sensors": ["sensor.bad_room_temp"], "schedule": flat}})
     assert (await client.receive_json())["success"]
     await hass.async_block_till_done()
@@ -481,8 +485,12 @@ async def test_silent_thermostat_is_asked_and_no_false_no_heat(hass, setup, free
     gets = lambda: [p for p in published if p["topic"] == "zigbee2mqtt/WC TRV/get"]  # noqa: E731
     await minutes(55)
     assert not gets() and not room.link_problem()
-    await minutes(8)                                  # silent for an hour -> asked once
+    for _ in range(60):                               # silent for an hour (after its last message) -> asked once
+        if gets():
+            break
+        await minutes(1)
     assert len(gets()) == 1 and not room.link_problem()
+    assert now_seen_gap(room) >= 60
     await minutes(12)                                 # no answer within 10 min -> connection problem
     assert room.link_problem("climate.bad_trv")
     await minutes(60)                                 # would be "not warm" by now: suppressed
@@ -500,6 +508,67 @@ async def test_silent_thermostat_is_asked_and_no_false_no_heat(hass, setup, free
     await minutes(2)
     assert not room.link_problem() and room.status()["silent_thermostats"] == []
     assert mgr.notification_resolved("thermostat_silent", area.id, {"entity_id": "climate.bad_trv"})
+
+
+async def test_aqara_radiator_warm_valve_alarm_and_silence(hass, setup, freezer):
+    """Aqara E1: its own sensor at the valve shows a warm radiator -> no "does not get warm";
+    its valve alarm goes into the message; it cannot be asked, so only its own messages count."""
+    area, calls, client, set_state, ws_factory = setup
+    published, events = [], []
+
+    async def _pub(call):
+        published.append(dict(call.data))
+
+    hass.services.async_register("mqtt", "publish", _pub)
+    hass.bus.async_listen(f"{DOMAIN}_event", lambda e: events.append(dict(e.data)))
+    temp = {"device_class": "temperature", "unit_of_measurement": "°C"}
+    hass.states.async_set("sensor.bad_room_temp", "20.1", temp)
+    flat = {d: [{"start": "00:00", "temp": 21.5}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 72, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "aqara_e1", "z2m_name": "WC TRV"}],
+        "temperature_sensors": ["sensor.bad_room_temp"], "schedule": flat}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+    set_state("heat", 21.5)
+    await hass.async_block_till_done()
+
+    def report(**attrs):
+        th = hass.states.get("climate.bad_trv")
+        hass.states.async_set("climate.bad_trv", th.state, {**th.attributes, **attrs})
+
+    async def minutes(n, **attrs):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            hass.states.async_set("sensor.bad_room_temp", "20.1", temp)
+            if attrs is not None:
+                report(**attrs)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await minutes(100, device_temperature=38.0)        # hot water at the valve, room slow
+    assert room.radiator_temp() == 38.0 and room.no_heat is None
+    assert not any(e["type"] == "no_heat" for e in events)
+    room._noheat = None
+    await minutes(100, device_temperature=21.0, valve_alarm=True)   # valve stays cold + own alarm -> real
+    nh = [e for e in events if e["type"] == "no_heat"]
+    assert nh and nh[0]["valve_alarm"] is True and nh[0]["radiator"] == 21.0
+    body = mgr.notifier.message("no_heat", area.id, nh[0])[1]
+    assert "Ventil misst das Thermostat nur 21" in body and "kalibrieren" in body
+    # silence: an E1 cannot be asked (no /get for its temperature) -> no request, judged by its messages
+    freezer.tick(timedelta(minutes=1))
+    for i in range(185):
+        freezer.tick(timedelta(minutes=1))
+        hass.states.async_set("sensor.bad_room_temp", "20.1", temp)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        if i == 110:
+            assert not room.link_problem("climate.bad_trv")     # under 2 hours: still fine
+        if i == 125:
+            assert room.link_problem("climate.bad_trv")
+    assert not [p for p in published if p["topic"].endswith("/get")]
+    assert [e for e in events if e["type"] == "thermostat_silent"][0]["tries"] == 0
 
 
 async def test_sensor_health_and_no_heat(hass, setup, freezer):
@@ -1944,3 +2013,4 @@ async def test_ac_heat_window_per_weekday(hass, setup):
     assert not ok(at(2026, 12, 8, 8, 0)) and ok(at(2026, 12, 8, 8, 30))
     assert mgr.ac.heat_from_next(at(2026, 12, 8, 6, 0)) == "08:30"
     assert mgr.ac.heat_from_next(at(2026, 12, 7, 22, 0)) == "08:30"          # tomorrow = holiday
+

@@ -737,6 +737,11 @@ class RoomController:
             return bool((self._links.get(eid) or {}).get("silent"))
         return any(v.get("silent") for v in self._links.values())
 
+    @staticmethod
+    def _askable(therm: dict) -> bool:
+        """Aqara E1: Zigbee2MQTT cannot read its values on request (local_temperature has no /get)."""
+        return therm.get("kind") != "aqara_e1"
+
     async def _nudge(self, therm: dict) -> None:
         """Ask the device for a fresh value: wakes up a stuck report and proves the radio link."""
         eid, name = therm["entity_id"], therm.get("z2m_name")
@@ -777,6 +782,14 @@ class RoomController:
             if info is None or info.get("unavailable"):
                 info = self._links[eid] = {"tries": 0, "next": None, "warned": False, "silent": False}
             info["last_seen"] = seen.isoformat()
+            if not self._askable(therm):
+                # cannot be asked: only its own messages count (E1 sends one at least every hour)
+                info["silent"] = now - seen >= limit
+                if now - seen >= limit + timedelta(minutes=60) and not info["warned"]:
+                    info["warned"] = True
+                    self.manager.async_fire_event("thermostat_silent", self.area_id, entity_id=eid,
+                                                  name=self._thermo_name(eid), last_seen=seen.isoformat(), tries=0)
+                continue
             if info["next"] is None or now >= info["next"]:
                 await self._nudge(therm)
                 info["tries"] += 1
@@ -801,6 +814,30 @@ class RoomController:
                  "tries": v.get("tries", 0), "unavailable": bool(v.get("unavailable"))}
                 for e, v in self._links.items() if v.get("silent")]
 
+    def radiator_temp(self) -> float | None:
+        """Temperature measured by the thermostat itself at the valve (Aqara E1: device_temperature).
+        Far above the room = hot water arrives, the radiator is warm."""
+        best = None
+        for therm in self.cfg.get("thermostats", []):
+            st = self.hass.states.get(therm["entity_id"])
+            if st is None:
+                continue
+            for key in ("device_temperature", "internal_temperature"):
+                try:
+                    v = float(st.attributes.get(key))
+                except (TypeError, ValueError):
+                    continue
+                best = v if best is None else max(best, v)
+        return best
+
+    def valve_alarm(self) -> bool:
+        """The thermostat itself reports a valve / control problem (Aqara E1 valve detection)."""
+        for therm in self.cfg.get("thermostats", []):
+            st = self.hass.states.get(therm["entity_id"])
+            if st is not None and st.attributes.get("valve_alarm") in (True, "true", "ON", "on"):
+                return True
+        return False
+
     # ---- radiator does not get warm
     def _check_no_heat(self, now: datetime) -> None:
         d = self.decision
@@ -813,6 +850,9 @@ class RoomController:
             and not self.manager.boiler.setback()                     # setback mode: lower flow on purpose
             and not self.link_problem()               # thermostat does not answer: its "heating" is only a guess
         )
+        rad = self.radiator_temp()
+        if demand and rad is not None and cur is not None and rad - cur >= 8:
+            demand = False      # radiator is warm (sensor at the valve far above the room): just a slow room
         if not demand:
             self._noheat = None
             if self.no_heat and cur is not None and d and d.temp is not None and cur >= d.temp - 0.5:
@@ -828,8 +868,10 @@ class RoomController:
         minutes = (now - self._noheat["start"]).total_seconds() / 60
         if minutes >= float(self.settings["no_heat_minutes"]) and not self._noheat["sent"]:
             self._noheat["sent"] = True
-            self.no_heat = {"since": self._noheat["start"].isoformat(), "minutes": round(minutes), "temp": cur, "target": d.temp}
-            self.manager.async_fire_event("no_heat", self.area_id, minutes=round(minutes), temp=cur, target=d.temp)
+            self.no_heat = {"since": self._noheat["start"].isoformat(), "minutes": round(minutes), "temp": cur, "target": d.temp,
+                            "radiator": rad, "valve_alarm": self.valve_alarm()}
+            self.manager.async_fire_event("no_heat", self.area_id, minutes=round(minutes), temp=cur, target=d.temp,
+                                          radiator=rad, valve_alarm=self.valve_alarm())
 
     # ---- alerts for notifications
     def _check_alerts(self, now: datetime) -> None:

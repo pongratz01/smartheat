@@ -1,5 +1,9 @@
 # SmartHeat – Änderungen
 
+## 0.28.1
+
+- Panel und Dashboard-Karten nach langer Zeit im Hintergrund: statt „SmartHeat konnte nicht geladen werden: [object Object]“ erscheint kurz „Verbindung zu Home Assistant wird wiederhergestellt …“, und SmartHeat lädt von selbst neu, sobald die Verbindung zurück ist (auch beim Zurückwechseln in den Tab). Nach einer Unterbrechung werden die Werte frisch geholt, damit nichts Veraltetes stehen bleibt.
+
 ## 0.28.0
 
 - **Thermostat antwortet nicht:** SmartHeat prüft jetzt, ob sich ein Thermostat überhaupt noch meldet. Nach einer Stunde Funkstille fragt es nach (Zigbee2MQTT: Messwert anfordern, sonst Home Assistant aktualisieren lassen), danach alle 30 Minuten. Kommt keine Antwort, gilt die Verbindung als gestört: Dann gibt es **kein „Heizkörper wird nicht warm“** mehr (die Werte des Thermostats wären ja veraltet), sondern nach 2 Stunden einmal die Meldung „Thermostat antwortet nicht“ mit der letzten Meldung und was zu tun ist. Meldet es sich wieder, ist alles wieder normal. Tado über die Cloud wird nicht angefragt (Tageslimit).

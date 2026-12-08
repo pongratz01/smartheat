@@ -7,10 +7,20 @@
   const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "");
 
   // one shared subscription for all cards on a dashboard
-  const hub = { hass: null, status: null, config: null, listeners: new Set(), unsub: null, loading: null };
+  const hub = { hass: null, status: null, config: null, listeners: new Set(), unsub: null, loading: null, readyHooked: null };
+  // readable text for websocket errors (they are objects like {code, message}, not Error)
+  const errText = (e) => (e && (e.message || (e.error && e.error.message))) || (e && e.code === 3 ? "Verbindung unterbrochen" : "") || (typeof e === "string" ? e : "Verbindung unterbrochen");
   async function connect(hass) {
     hub.hass = hass;
     if (hub.loading) return hub.loading;
+    // after a lost connection (tab in the background, HA restart): fetch fresh data once it is back
+    if (hass.connection && hub.readyHooked !== hass.connection) {
+      hub.readyHooked = hass.connection;
+      hass.connection.addEventListener("ready", () => {
+        Promise.all([hub.hass.callWS({ type: "smartheat/config" }), hub.hass.callWS({ type: "smartheat/status" })])
+          .then(([c, st]) => { hub.config = c; hub.status = st; hub.listeners.forEach((fn) => fn()); }).catch(() => {});
+      });
+    }
     hub.loading = (async () => {
       [hub.config, hub.status] = await Promise.all([hass.callWS({ type: "smartheat/config" }), hass.callWS({ type: "smartheat/status" })]);
       hub.unsub = await hass.connection.subscribeMessage((ev) => {
@@ -19,7 +29,7 @@
         hub.listeners.forEach((fn) => fn());
       }, { type: "smartheat/subscribe" });
       hub.listeners.forEach((fn) => fn());
-    })();
+    })().catch((e) => { hub.loading = null; throw e; });   // failed: the next call tries again
     return hub.loading;
   }
 
@@ -82,7 +92,8 @@
     set hass(hass) {
       this._hass = hass;
       if (!this._listening) { this._listening = () => this._render(); hub.listeners.add(this._listening); }
-      connect(hass).catch((e) => { this._error = e.message || String(e); this._render(); });
+      connect(hass).then(() => { if (this._error) { this._error = null; this._render(); } })
+        .catch((e) => { this._error = errText(e); this._render(); });
     }
     disconnectedCallback() { if (this._listening) { hub.listeners.delete(this._listening); this._listening = null; } }
     getCardSize() { return this._config && this._config.compact ? 2 : 3; }
@@ -90,7 +101,7 @@
     _render() {
       if (!this.shadowRoot || !this._config) return;
       const a = this._config.area;
-      if (this._error) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">SmartHeat nicht erreichbar: ${esc(this._error)}</div></ha-card>`; return; }
+      if (this._error) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">SmartHeat nicht erreichbar: ${esc(this._error)} – versucht es gleich wieder …</div></ha-card>`; return; }
       if (!hub.status) { this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="sub">SmartHeat lädt …</div></ha-card>`; return; }
       const s = hub.status.rooms[a];
       if (!a || !s) {
@@ -192,8 +203,8 @@
     set hass(hass) {
       this._hass = hass;
       if (!this._listening) { this._listening = () => this._render(); hub.listeners.add(this._listening); }
-      connect(hass).then(() => loadDrawing()).then(() => this._render())
-        .catch((e) => { this._error = e.message || String(e); this._render(); });
+      connect(hass).then(() => loadDrawing()).then(() => { this._error = null; this._render(); })
+        .catch((e) => { this._error = errText(e); this._render(); });
     }
     disconnectedCallback() { if (this._listening) { hub.listeners.delete(this._listening); this._listening = null; } }
     getCardSize() { return 7; }
@@ -201,7 +212,7 @@
 
     _render() {
       if (!this.shadowRoot || !this._config) return;
-      if (this._error) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">SmartHeat nicht erreichbar: ${esc(this._error)}</div></ha-card>`; return; }
+      if (this._error) { this.shadowRoot.innerHTML = `<ha-card><div style="padding:16px">SmartHeat nicht erreichbar: ${esc(this._error)} – versucht es gleich wieder …</div></ha-card>`; return; }
       if (!hub.status || !hub.config || !window.SmartHeatDraw) {
         if (!this.shadowRoot.querySelector("ha-card")) this.shadowRoot.innerHTML = `<style>${SYS_CARD_STYLE}</style><ha-card><div class="sub">SmartHeat lädt …</div></ha-card>`;
         return;

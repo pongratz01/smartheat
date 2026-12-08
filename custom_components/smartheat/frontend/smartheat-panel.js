@@ -114,6 +114,9 @@ function daySegments(schedule, night, day) {
   return segs;
 }
 
+// readable text for websocket errors (they are objects like {code, message}, not Error)
+const errText = (e) => (e && (e.message || (e.error && e.error.message))) || (e && e.code === 3 ? "Verbindung unterbrochen" : "") || (typeof e === "string" ? e : "Verbindung unterbrochen");
+
 /* ----------------------------------------------------------------- styles */
 /* Zeichnung Heizsystem – auch für die Dashboard-Karte (smartheat-system-card) */
 const SYS_STYLE = `
@@ -435,28 +438,56 @@ class SmartHeatPanel extends HTMLElement {
   set hass(hass) {
     const first = !this._hass; this._hass = hass;
     this.classList.toggle("dark", !!(hass.themes && hass.themes.darkMode));
-    if (first) this._init(); else this._live();
+    if (first) this._init(); else if (this._failed) this._retry(); else this._live();
   }
   get hass() { return this._hass; }
   set narrow(v) { this._narrow = v; }
 
   async _init() {
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><div id="root"><div class="wrap"><p class="greet">SmartHeat wird geladen …</p></div></div>`;
+    if (!this.config) this.shadowRoot.innerHTML = `<style>${STYLE}</style><div id="root"><div class="wrap"><p class="greet">SmartHeat wird geladen …</p></div></div>`;
     try {
       [this.config, this.candidates, this.status] = await Promise.all([this.ws("smartheat/config"), this.ws("smartheat/candidates"), this.ws("smartheat/status")]);
-      this._unsub = await this.hass.connection.subscribeMessage((ev) => {
-        if (ev.area_id) this.status.rooms[ev.area_id] = ev.status;
-        if (ev.house) this.status.house = ev.house;
-        clearTimeout(this._lt); this._lt = setTimeout(() => this._live(), 150);
-      }, { type: "smartheat/subscribe" });
+      if (!this._unsub) {
+        this._unsub = await this.hass.connection.subscribeMessage((ev) => {
+          if (ev.area_id) this.status.rooms[ev.area_id] = ev.status;
+          if (ev.house) this.status.house = ev.house;
+          clearTimeout(this._lt); this._lt = setTimeout(() => this._live(), 150);
+        }, { type: "smartheat/subscribe" });
+      }
+      this._hookConnection();
     } catch (e) {
-      this.shadowRoot.getElementById("root").innerHTML = `<div class="wrap"><div class="card">SmartHeat konnte nicht geladen werden: ${esc(e.message || e)}</div></div>`;
+      // usually: the tab was in the background and the browser put the connection to sleep –
+      // Home Assistant reconnects by itself, so just try again (no dead error page)
+      this._failed = true;
+      const root = this.shadowRoot.getElementById("root");
+      if (root) root.innerHTML = `<div class="wrap"><div class="card">Verbindung zu Home Assistant wird wiederhergestellt …<p class="sub" style="margin-top:6px">${esc(errText(e))}</p></div></div>`;
+      clearTimeout(this._retryT);
+      this._retryDelay = Math.min(30000, (this._retryDelay || 1000) * 2);
+      this._retryT = setTimeout(() => this._retry(), this._retryDelay);
+      this._hookConnection();
       return;
     }
+    this._failed = false; this._retryDelay = 0; clearTimeout(this._retryT);
     this.render();
     this._loadSuggestions().then(() => { if (this.st.view === "home") this._live(); });
   }
-  disconnectedCallback() { if (this._unsub) { this._unsub(); this._unsub = null; this._hass = null; } }
+  _retry() { if (this._hass && !this._busyRetry) { this._busyRetry = true; this._init().finally(() => { this._busyRetry = false; }); } }
+  // connection back (after sleep, network change or HA restart): reload, or just refresh the data
+  _hookConnection() {
+    const c = this._hass && this._hass.connection;
+    if (!c || this._hookedConn === c) return;
+    this._hookedConn = c;
+    c.addEventListener("ready", () => {
+      if (!this._hass) return;
+      if (this._failed || !this.config) { this._retry(); return; }
+      this.ws("smartheat/status").then((st) => { this.status = st; this._live(); }).catch(() => {});
+    });
+    if (!this._visHooked) {
+      this._visHooked = true;
+      document.addEventListener("visibilitychange", () => { if (!document.hidden && this._failed) this._retry(); });
+    }
+  }
+  disconnectedCallback() { clearTimeout(this._retryT); if (this._unsub) { this._unsub(); this._unsub = null; } this._hass = null; }
   ws(type, extra = {}) { return this.hass.callWS({ type, ...extra }); }
   get isAdmin() { return !!(this.hass.user && this.hass.user.is_admin); }
   area(id) { return this.candidates.find((a) => a.area_id === id) || { name: id, climates: [], windows: [], temperature: [], humidity: [] }; }
@@ -1257,7 +1288,7 @@ class SmartHeatPanel extends HTMLElement {
         this.ws("recorder/statistics_during_period", { start_time: dstart.toISOString(), end_time: end.toISOString(), statistic_ids: daily, period: "day", types: ["change"] }),
       ]);
       this.stats = { line, day, start: start.getTime(), end: end.getTime(), dstart: dstart.getTime() };
-    } catch (e) { this.stats = { error: e.message || String(e) }; }
+    } catch (e) { this.stats = { error: errText(e) }; }
     if (this.st.view === "stats" || (this.st.view === "room" && this.st.tab === "stats")) this.render();
   }
   _pts(stat, key = "mean") { return (stat || []).filter((p) => p[key] != null).map((p) => [typeof p.start === "number" ? p.start : Date.parse(p.start), p[key]]); }

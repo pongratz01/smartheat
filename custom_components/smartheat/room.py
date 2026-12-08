@@ -154,6 +154,7 @@ class RoomController:
         self._noheat: dict | None = None
         self.no_heat: dict | None = None
         self._links: dict[str, dict] = {}            # thermostats that do not answer
+        self._valve: dict[str, dict] = {}            # thermostats reporting a valve problem (Aqara)
         self._drop_until: datetime | None = None
         self._drop_ignore_until: datetime | None = None
         self._episode: dict | None = None
@@ -578,6 +579,7 @@ class RoomController:
         self._check_alerts(now)
         self._check_health(now)
         await self._check_links(now)
+        await self._check_valves(now)
         self._check_no_heat(now)
         await self._auto_calibrate(now)
         await self._feed_external_temperature(now)
@@ -814,29 +816,91 @@ class RoomController:
                  "tries": v.get("tries", 0), "unavailable": bool(v.get("unavailable"))}
                 for e, v in self._links.items() if v.get("silent")]
 
+    def _device_entity(self, eid: str, key: str, domain: str) -> str | None:
+        """Sibling entity of a thermostat (Zigbee2MQTT: unique_id '<ieee>_<key>_zigbee2mqtt')."""
+        reg = er.async_get(self.hass)
+        ent = reg.async_get(eid)
+        if ent is None or not ent.device_id:
+            return None
+        for e in er.async_entries_for_device(reg, ent.device_id):
+            uid = str(e.unique_id or "")
+            if e.domain == domain and (uid.endswith(f"_{key}_zigbee2mqtt") or uid.endswith(f"_{key}")):
+                return e.entity_id
+        return None
+
+    def _thermo_value(self, eid: str, key: str, domain: str):
+        """Value of a thermostat property: own entity (Zigbee2MQTT) or attribute of the climate entity."""
+        sib = self._device_entity(eid, key, domain)
+        st = self.hass.states.get(sib) if sib else None
+        if st is not None and st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return st.state
+        cst = self.hass.states.get(eid)
+        return cst.attributes.get(key) if cst is not None else None
+
     def radiator_temp(self) -> float | None:
         """Temperature measured by the thermostat itself at the valve (Aqara E1: device_temperature).
         Far above the room = hot water arrives, the radiator is warm."""
         best = None
         for therm in self.cfg.get("thermostats", []):
-            st = self.hass.states.get(therm["entity_id"])
-            if st is None:
-                continue
             for key in ("device_temperature", "internal_temperature"):
                 try:
-                    v = float(st.attributes.get(key))
+                    v = float(self._thermo_value(therm["entity_id"], key, "sensor"))
                 except (TypeError, ValueError):
                     continue
                 best = v if best is None else max(best, v)
         return best
 
-    def valve_alarm(self) -> bool:
-        """The thermostat itself reports a valve / control problem (Aqara E1 valve detection)."""
+    @staticmethod
+    def _truthy(v) -> bool:
+        return v in (True, "true", "True", "ON", "on")
+
+    def valve_alarm(self, eid: str | None = None) -> bool:
+        """The thermostat itself reports a valve / control problem (Aqara E1 valve detection, "Problem")."""
+        ids = [eid] if eid else [t["entity_id"] for t in self.cfg.get("thermostats", [])]
+        return any(self._truthy(self._thermo_value(e, "valve_alarm", "binary_sensor")) for e in ids)
+
+    def valve_problems(self) -> list[dict]:
+        return [{"entity_id": e, "name": self._thermo_name(e), **{k: v.get(k) for k in ("since", "calibrated_at")}}
+                for e, v in self._valve.items() if v.get("reported")]
+
+    async def _check_valves(self, now: datetime) -> None:
+        """Aqara valve detection: tell what is wrong, recalibrate once a day automatically."""
         for therm in self.cfg.get("thermostats", []):
-            st = self.hass.states.get(therm["entity_id"])
-            if st is not None and st.attributes.get("valve_alarm") in (True, "true", "ON", "on"):
-                return True
-        return False
+            eid = therm["entity_id"]
+            if not self.valve_alarm(eid):
+                info = self._valve.get(eid)
+                if info and (info.get("clear_since") is None):
+                    info["clear_since"] = now
+                if info and now - info["clear_since"] >= timedelta(minutes=30):
+                    self._valve.pop(eid, None)          # gone for half an hour: over
+                continue
+            info = self._valve.setdefault(eid, {"since": now.isoformat(), "reported": False})
+            info["clear_since"] = None
+            since = dt_util.parse_datetime(info["since"])
+            if now - since < timedelta(minutes=20) or info["reported"]:
+                continue
+            info["reported"] = True
+            calibrated = None
+            if therm.get("z2m_name") and self.settings.get("auto_calibrate", True):
+                last = self.store_get("calibrated_at", eid)
+                if last is None or now - dt_util.parse_datetime(last) >= timedelta(hours=24):
+                    try:
+                        await self._publish(f"{self.settings['z2m_base_topic']}/{therm['z2m_name']}/set",
+                                            {"calibrate": "calibrate"})
+                        calibrated = now.isoformat()
+                        info["calibrated_at"] = calibrated
+                        self.store_set("calibrated_at", eid, calibrated)
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.debug("SmartHeat could not start calibration of %s: %s", eid, err)
+            self.manager.async_fire_event("valve_problem", self.area_id, entity_id=eid, name=self._thermo_name(eid),
+                                          since=info["since"], calibrated=calibrated, radiator=self.radiator_temp())
+
+    def store_get(self, key: str, eid: str):
+        return (self.manager.store.runtime.get(key) or {}).get(eid)
+
+    def store_set(self, key: str, eid: str, value) -> None:
+        self.manager.store.runtime.setdefault(key, {})[eid] = value
+        self.manager.store.async_delay_save_runtime()
 
     # ---- radiator does not get warm
     def _check_no_heat(self, now: datetime) -> None:
@@ -849,6 +913,7 @@ class RoomController:
             and self.manager.boiler.heat_available() is not False     # circuit pump off: no hot water anyway
             and not self.manager.boiler.setback()                     # setback mode: lower flow on purpose
             and not self.link_problem()               # thermostat does not answer: its "heating" is only a guess
+            and not self._valve                       # thermostat reports a valve problem: own, precise message
         )
         rad = self.radiator_temp()
         if demand and rad is not None and cur is not None and rad - cur >= 8:
@@ -1723,6 +1788,7 @@ class RoomController:
             "health": [i.as_dict() for i in self.health.values()],
             "no_heat": self.no_heat,
             "silent_thermostats": self.link_status(),
+            "valve_problems": self.valve_problems(),
             "co2": self.co2,
             "co2_entities": self.co2_entities,
             "pv_ac": self.manager.pv.ac_active(self.area_id),

@@ -511,8 +511,10 @@ async def test_silent_thermostat_is_asked_and_no_false_no_heat(hass, setup, free
 
 
 async def test_aqara_radiator_warm_valve_alarm_and_silence(hass, setup, freezer):
-    """Aqara E1: its own sensor at the valve shows a warm radiator -> no "does not get warm";
-    its valve alarm goes into the message; it cannot be asked, so only its own messages count."""
+    """Aqara E1 as Zigbee2MQTT creates it (own entities "Temperatur" and "Problem" on the device):
+    warm valve -> no "does not get warm"; "Problem" -> own message + automatic calibration;
+    it cannot be asked, so only its own messages count."""
+    from homeassistant.helpers import entity_registry as er
     area, calls, client, set_state, ws_factory = setup
     published, events = [], []
 
@@ -531,33 +533,52 @@ async def test_aqara_radiator_warm_valve_alarm_and_silence(hass, setup, freezer)
     await hass.async_block_till_done()
     mgr = hass.data[DOMAIN]["manager"]
     room = mgr.rooms[area.id]
+    from homeassistant.helpers import device_registry as dr
+    reg = er.async_get(hass)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    dev_id = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id,
+                                                    identifiers={("mqtt", "zigbee2mqtt_0xabc")}, name="WC TRV").id
+    reg.async_update_entity("climate.bad_trv", device_id=dev_id)
+    devt = reg.async_get_or_create("sensor", "mqtt", "0xabc_device_temperature_zigbee2mqtt", device_id=dev_id,
+                                   suggested_object_id="wc_trv_temperatur").entity_id
+    prob = reg.async_get_or_create("binary_sensor", "mqtt", "0xabc_valve_alarm_zigbee2mqtt", device_id=dev_id,
+                                   suggested_object_id="wc_trv_problem").entity_id
     set_state("heat", 21.5)
     await hass.async_block_till_done()
 
-    def report(**attrs):
-        th = hass.states.get("climate.bad_trv")
-        hass.states.async_set("climate.bad_trv", th.state, {**th.attributes, **attrs})
-
-    async def minutes(n, **attrs):
+    async def minutes(n, valve=None, problem="off"):
         for _ in range(n):
             freezer.tick(timedelta(minutes=1))
             hass.states.async_set("sensor.bad_room_temp", "20.1", temp)
-            if attrs is not None:
-                report(**attrs)
+            hass.states.async_set(devt, str(valve), temp)                       # the thermostat reports
+            hass.states.async_set(prob, problem, {"device_class": "problem"})
             async_fire_time_changed(hass)
             await hass.async_block_till_done()
 
-    await minutes(100, device_temperature=38.0)        # hot water at the valve, room slow
+    await minutes(100, valve=38.0)                     # hot water at the valve, room slow
     assert room.radiator_temp() == 38.0 and room.no_heat is None
     assert not any(e["type"] == "no_heat" for e in events)
+    # "Problem" (valve detection) -> after 20 min its own message, calibration started, no generic message
     room._noheat = None
-    await minutes(100, device_temperature=21.0, valve_alarm=True)   # valve stays cold + own alarm -> real
+    await minutes(25, valve=21.0, problem="on")
+    vp = [e for e in events if e["type"] == "valve_problem"]
+    assert len(vp) == 1 and vp[0]["calibrated"]
+    assert {"topic": "zigbee2mqtt/WC TRV/set", "payload": '{"calibrate": "calibrate"}'} in published
+    title, body = mgr.notifier.message("valve_problem", area.id, vp[0])
+    assert "Ventilproblem" in title and "Kalibrierung gestartet" in body
+    assert room.status()["valve_problems"][0]["entity_id"] == "climate.bad_trv"
+    await minutes(100, valve=21.0, problem="on")
+    assert not any(e["type"] == "no_heat" for e in events) and len([e for e in events if e["type"] == "valve_problem"]) == 1
+    assert not mgr.notification_resolved("valve_problem", area.id, {"entity_id": "climate.bad_trv"})
+    # problem gone, valve stays cold -> now the real "does not get warm", with the value at the valve
+    await minutes(35, valve=21.0)
+    assert room.status()["valve_problems"] == [] and mgr.notification_resolved("valve_problem", area.id, {"entity_id": "climate.bad_trv"})
+    room._noheat = None
+    await minutes(100, valve=21.0)
     nh = [e for e in events if e["type"] == "no_heat"]
-    assert nh and nh[0]["valve_alarm"] is True and nh[0]["radiator"] == 21.0
-    body = mgr.notifier.message("no_heat", area.id, nh[0])[1]
-    assert "Ventil misst das Thermostat nur 21" in body and "kalibrieren" in body
+    assert nh and nh[0]["radiator"] == 21.0
+    assert "Ventil misst das Thermostat nur 21" in mgr.notifier.message("no_heat", area.id, nh[0])[1]
     # silence: an E1 cannot be asked (no /get for its temperature) -> no request, judged by its messages
-    freezer.tick(timedelta(minutes=1))
     for i in range(185):
         freezer.tick(timedelta(minutes=1))
         hass.states.async_set("sensor.bad_room_temp", "20.1", temp)
@@ -2013,4 +2034,5 @@ async def test_ac_heat_window_per_weekday(hass, setup):
     assert not ok(at(2026, 12, 8, 8, 0)) and ok(at(2026, 12, 8, 8, 30))
     assert mgr.ac.heat_from_next(at(2026, 12, 8, 6, 0)) == "08:30"
     assert mgr.ac.heat_from_next(at(2026, 12, 7, 22, 0)) == "08:30"          # tomorrow = holiday
+
 

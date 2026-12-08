@@ -1024,6 +1024,8 @@ class SmartHeatManager:
             return bool(self.boiler.found and self.boiler.wood_on() and not self.boiler.on("holz_nachlegen"))
         if kind == "thermostat_silent":
             return not room.link_problem(eid)
+        if kind == "valve_problem":
+            return not room.valve_alarm(eid)
         if kind == "offline":
             st = self.hass.states.get(eid)
             return bool(st and st.state not in ("unavailable", "unknown"))

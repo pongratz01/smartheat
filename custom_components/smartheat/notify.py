@@ -48,6 +48,7 @@ EVENT_KINDS = {
     "oil_mismatch": timedelta(days=7),
     "wood_refill": timedelta(minutes=30),   # once per burn-down (the boiler monitor fires on the edge)
     "thermostat_silent": timedelta(hours=12),
+    "valve_problem": timedelta(hours=12),
 }
 EVENT_LABELS = {
     "window_long": "Fenster zu lange offen",
@@ -76,10 +77,11 @@ EVENT_LABELS = {
     "oil_mismatch": "Ölrechnung passt nicht zum Tankstand",
     "wood_refill": "Holz nachlegen",
     "thermostat_silent": "Thermostat antwortet nicht",
+    "valve_problem": "Thermostat meldet Ventilproblem",
 }
 # Added later: delivered where "no_heat" (heating problems) is on, unless switched off explicitly
 NEW_KINDS = {"boiler_error": "no_heat", "boiler_mixer": "no_heat", "boiler_offline": "no_heat", "oil_mismatch": "oil_low",
-             "wood_refill": "no_heat", "thermostat_silent": "no_heat"}
+             "wood_refill": "no_heat", "thermostat_silent": "no_heat", "valve_problem": "no_heat"}
 # Own night instead of the general quiet hours: not sent at night, and dropped (stale next morning)
 NIGHT_DROP = {"wood_refill"}
 WINDOW_KINDS = {"window_long", "window_drop", "ventilation_done"}
@@ -164,6 +166,19 @@ class Notifier:
             temp = f" (Ofen {_fmt(stove)} °C)" if stove is not None else ""
             return "Holz nachlegen", (
                 f"Der Holzofen brennt aus{temp}. Bitte Holz nachlegen – sonst übernimmt in etwa 2 Stunden der Ölbrenner.")
+        if kind == "valve_problem":
+            since = ""
+            if (t := dt_util.parse_datetime(data.get("since") or "")) is not None:
+                since = f" seit {dt_util.as_local(t).strftime('%H:%M')} Uhr"
+            rad = data.get("radiator")
+            at_valve = f" Am Ventil misst es {_fmt(rad)} °C." if rad is not None else ""
+            cal = (" SmartHeat hat deshalb eine neue Kalibrierung gestartet (dauert ein paar Minuten)."
+                   if data.get("calibrated") else " Bitte am Thermostat „Calibrate“ drücken.")
+            return f"{self._room(area_id)}: Thermostat meldet ein Ventilproblem", (
+                f"{data.get('name') or 'Das Thermostat'} meldet{since} eine Störung der Temperaturregelung "
+                f"(Ventilerkennung).{at_valve}{cal} Bleibt die Meldung: Thermostat abnehmen, prüfen ob der Ventilstift "
+                "frei beweglich ist, fest aufsetzen und erneut kalibrieren. Oft hilft auch, die Ventilerkennung "
+                "(„Valve detection“) auszuschalten, wenn der Raum trotzdem warm wird.")
         if kind == "thermostat_silent":
             last = data.get("last_seen")
             when = ""

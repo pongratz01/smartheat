@@ -85,7 +85,8 @@ DEFAULT_SETTINGS = {
     "health_stale_hours_sensor": 3,       # temperature / humidity sensors
     "health_stale_hours_window": 26,      # contact sensors report rarely
     "health_stale_hours_thermostat": 6,
-    "thermostat_silent_minutes": 120,     # no answer from a thermostat: ask again, then tell
+    "thermostat_silent_minutes": 120,
+    "auto_calibrate": True,               # Aqara valve problem: recalibrate automatically (once a day)     # no answer from a thermostat: ask again, then tell
     "wood_refill_night_start": "22:00",   # "Holz nachlegen" not at night
     "wood_refill_night_end": "05:30",     # Mon–Fri
     "wood_refill_night_end_free": "07:30",  # Sat, Sun, public holidays, free days

@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.28.3
+
+- **Aqara „Problem“ (Ventilerkennung) wird erkannt:** Meldet ein Aqara-Thermostat 20 Minuten lang ein Problem, kommt statt „Heizkörper wird nicht warm“ eine eigene Meldung „Thermostat meldet ein Ventilproblem“ – mit Uhrzeit, Temperatur am Ventil und was zu tun ist. SmartHeat startet dabei automatisch eine neue Kalibrierung („Calibrate“, höchstens einmal am Tag; abschaltbar unter Einstellungen → Sensor-Check). Ist das Problem 30 Minuten weg, ist alles wieder normal. Hinweis auch im Panel beim Raum.
+- Korrektur zu 0.28.2: Gerätetemperatur am Ventil und „Problem“ werden jetzt auch gefunden, wenn Zigbee2MQTT sie – wie üblich – als eigene Entitäten am Gerät anlegt (vorher nur als Attribut des Thermostats).
+
 ## 0.28.2
 
 - „Heizkörper wird nicht warm“ genauer: Das Aqara E1 misst am Ventil selbst eine Temperatur (Gerätetemperatur). Liegt sie deutlich über der Raumtemperatur (≥ 8 K), kommt heißes Wasser an – der Heizkörper ist warm, der Raum heizt nur langsam. Dann gibt es keine Meldung mehr. Kommt doch eine, nennt sie den Wert am Ventil, und wenn das Thermostat selbst ein Ventilproblem meldet (Ventilerkennung), den Hinweis „neu kalibrieren“.

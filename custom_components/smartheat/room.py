@@ -156,6 +156,7 @@ class RoomController:
         self._links: dict[str, dict] = {}            # thermostats that do not answer
         self._valve: dict[str, dict] = {}            # thermostats reporting a valve problem (Aqara)
         self._vd_next: dict[str, datetime] = {}      # next check of the Aqara valve detection switch
+        self._comp: dict[str, dict] = {}             # setpoint compensation: thermostat reads warmer than room
         self._drop_until: datetime | None = None
         self._drop_ignore_until: datetime | None = None
         self._episode: dict | None = None
@@ -933,7 +934,7 @@ class RoomController:
         demand = bool(
             d and d.control and d.hvac == "heat" and d.temp is not None and cur is not None
             and d.temp - cur >= 1.0 and d.reason not in ("window", "exercise") and not self._window_raw_open
-            and self.status_heating()
+            and self.status_heating_hard()                            # Tado at its own target only trickles
             and self.manager.boiler.heat_available() is not False     # circuit pump off: no hot water anyway
             and not self.manager.boiler.setback()                     # setback mode: lower flow on purpose
             and not self.link_problem()               # thermostat does not answer: its "heating" is only a guess
@@ -1190,6 +1191,49 @@ class RoomController:
 
     def status_heating(self) -> bool:
         return any(self.thermostat_heating(eid)[0] for eid in self.thermostat_ids)
+
+    def status_heating_hard(self) -> bool:
+        """A thermostat heats *and* is still clearly below its own target. A thermostat that already
+        measures (almost) its target – e.g. a Tado reading warmer than the room – only opens a little:
+        then a slow room is no radiator fault."""
+        for eid in self.thermostat_ids:
+            if not self.thermostat_heating(eid)[0]:
+                continue
+            st = self.hass.states.get(eid)
+            try:
+                if float(st.attributes.get("current_temperature")) < float(st.attributes.get("temperature")) - 0.5:
+                    return True
+            except (TypeError, ValueError, AttributeError):
+                return True                    # no reading: trust "heating"
+        return False
+
+    def sensor_comp(self, therm: dict, state, decision, now: datetime) -> float:
+        """The thermostat measures warmer than the room sensor (sits at the radiator) and stops too early:
+        raise its setpoint by that difference (0.5 K steps, at most 2 K, changed at most every 30 min)."""
+        eid = therm["entity_id"]
+        old = self._comp.get(eid, {"v": 0.0, "at": None})
+        room_t = self.room_sensor_temperature
+        if (not self.settings.get("sensor_compensation", True) or therm.get("external_sensor")
+                or therm.get("auto_calibrate") or room_t is None or decision.temp is None
+                or decision.reason in ("window", "exercise", "frost", "room_off", "season_off")):
+            self._comp.pop(eid, None)
+            return 0.0
+        try:
+            own = float(state.attributes.get("current_temperature"))
+        except (TypeError, ValueError):
+            return old["v"]
+        if old["at"] is not None and now - old["at"] < timedelta(minutes=30):
+            return old["v"]
+        v = old["v"]
+        if room_t > decision.temp + 0.3 and v > 0:
+            v -= 0.5                                         # room too warm: back off
+        elif room_t < decision.temp - 0.3:
+            want = min(2.0, max(0.0, round((own - room_t) * 2) / 2))
+            if abs(want - v) >= 0.5:
+                v = want
+        if v != old["v"] or old["at"] is None:
+            self._comp[eid] = {"v": v, "at": now}
+        return v
 
     # ---- heat-up learning
     @staticmethod
@@ -1486,7 +1530,8 @@ class RoomController:
             lo = float(state.attributes.get("min_temp", 4))
             hi = float(state.attributes.get("max_temp", 35))
             step = float(state.attributes.get("target_temp_step") or 0.5)
-            temp = min(hi, max(lo, round((decision.temp + float(therm.get("offset", 0))) / step) * step))
+            comp = self.sensor_comp(therm, state, decision, now) if hvac == "heat" else 0.0
+            temp = min(hi, max(lo, round((decision.temp + float(therm.get("offset", 0)) + comp) / step) * step))
 
         actual_hvac = state.state
         actual_temp = state.attributes.get("temperature")
@@ -1813,6 +1858,7 @@ class RoomController:
             "no_heat": self.no_heat,
             "silent_thermostats": self.link_status(),
             "valve_problems": self.valve_problems(),
+            "sensor_comp": {e: v["v"] for e, v in self._comp.items() if v.get("v")},
             "co2": self.co2,
             "co2_entities": self.co2_entities,
             "pv_ac": self.manager.pv.ac_active(self.area_id),

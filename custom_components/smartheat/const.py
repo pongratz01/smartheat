@@ -87,6 +87,7 @@ DEFAULT_SETTINGS = {
     "health_stale_hours_thermostat": 6,
     "thermostat_silent_minutes": 120,
     "auto_calibrate": True,               # Aqara valve problem: recalibrate automatically (once a day)
+    "sensor_compensation": True,          # thermostat reads warmer than the room sensor: raise its setpoint
     "aqara_valve_detection_off": True,    # keep Aqara "Valve detection" off (false alarms in slow rooms)     # no answer from a thermostat: ask again, then tell
     "wood_refill_night_start": "22:00",   # "Holz nachlegen" not at night
     "wood_refill_night_end": "05:30",     # Mon–Fri

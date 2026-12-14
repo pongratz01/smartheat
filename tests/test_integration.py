@@ -636,6 +636,61 @@ async def test_aqara_valve_detection_kept_off(hass, setup, freezer):
     assert published.count(off) == 2                        # setting off: SmartHeat leaves it alone
 
 
+async def test_thermostat_warmer_than_room_no_false_alarm_and_compensation(hass, setup, freezer):
+    """Like a Tado next to the radiator: it reports "heating", but already measures its own target
+    (21 °C) while the room sensor shows 20 °C. Not a radiator fault – and SmartHeat raises the setpoint
+    by the difference so the room reaches its target."""
+    area, calls, client, set_state, ws_factory = setup
+    events = []
+    hass.bus.async_listen(f"{DOMAIN}_event", lambda e: events.append(dict(e.data)))
+    temp = {"device_class": "temperature", "unit_of_measurement": "°C"}
+    hass.states.async_set("sensor.wz_netatmo", "20.0", temp)
+    flat = {d: [{"start": "00:00", "temp": 21.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    await client.send_json({"id": 74, "type": "smartheat/room/save", "area_id": area.id, "push": False, "room": {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "generic"}],
+        "temperature_sensors": ["sensor.wz_netatmo"], "schedule": flat}})
+    assert (await client.receive_json())["success"]
+    await hass.async_block_till_done()
+    mgr = hass.data[DOMAIN]["manager"]
+    room = mgr.rooms[area.id]
+
+    def report(own=21.0):
+        th = hass.states.get("climate.bad_trv")
+        hass.states.async_set("climate.bad_trv", th.state, {**th.attributes, "current_temperature": own,
+                                                             "hvac_action": "heating"})
+
+    async def minutes(n, own=21.0):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            hass.states.async_set("sensor.wz_netatmo", "20.0", temp)
+            report(own)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    await mgr.async_save_settings({"sensor_compensation": False})
+    await minutes(100)
+    assert room.status_heating() and not room.status_heating_hard()
+    assert room.no_heat is None and not any(e["type"] == "no_heat" for e in events)
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 21.0
+    # compensation on: thermostat reads 1 K more than the room -> setpoint 22 °C
+    await mgr.async_save_settings({"sensor_compensation": True})
+    await minutes(2)
+    assert hass.states.get("climate.bad_trv").attributes["temperature"] == 22.0
+    assert room.status()["sensor_comp"] == {"climate.bad_trv": 1.0}
+    # room arrives and overshoots: compensation steps back (not before 30 minutes)
+    hass.states.async_set("sensor.wz_netatmo", "21.5", temp)
+    for _ in range(31):
+        freezer.tick(timedelta(minutes=1))
+        hass.states.async_set("sensor.wz_netatmo", "21.5", temp)
+        report(22.0)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert room.status()["sensor_comp"] == {"climate.bad_trv": 0.5}      # (overshoot brake may lower more)
+    # a thermostat that really heats (own reading far below its target) still counts
+    report(own=19.0)
+    assert room.status_heating_hard()
+
+
 async def test_sensor_health_and_no_heat(hass, setup, freezer):
     from homeassistant.helpers import device_registry as dr
     area, calls, client, set_state, ws_factory = setup

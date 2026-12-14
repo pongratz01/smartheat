@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.28.5
+
+- Kein falsches „Heizkörper wird nicht warm“ mehr, wenn das Thermostat selbst schon (fast) seine Solltemperatur misst. Ein Tado direkt am Heizkörper meldet dann zwar „heizt“, öffnet aber nur noch ein wenig – der Raum wird langsam warm, ein Fehler ist das nicht. Gezählt wird nur noch ein Thermostat, das heizt und selbst noch mindestens 0,5 K unter seinem Sollwert misst.
+- Neu: **Thermostat misst wärmer als der Raum – ausgleichen.** Misst das Thermostat mehr als der Raumfühler (z. B. Tado 21 °C, Netatmo 20 °C), stellt SmartHeat es um den Unterschied höher, damit der Raum wirklich warm wird – in 0,5-K-Schritten, höchstens 2 K, nur alle 30 Minuten neu (schont das Tado-Tageslimit); wird der Raum zu warm, nimmt SmartHeat den Ausgleich wieder zurück. Nicht bei Thermostaten mit externem Fühler oder automatischer Kalibrierung. Abschaltbar unter Einstellungen → Sensor-Check.
+
 ## 0.28.4
 
 - Aqara E1: Die eingebaute Ventilerkennung („Valve detection“) meldet oft fälschlich ein Problem, wenn ein Raum langsam warm wird – z. B. nach der Nachtabsenkung. SmartHeat prüft den Heizkörper selbst (Temperatur am Ventil) und hält die Ventilerkennung jetzt ausgeschaltet: Alle 30 Minuten wird nachgesehen und sie bei Bedarf wieder ausgeschaltet. Abschaltbar unter Einstellungen → Sensor-Check („Aqara: Ventilerkennung ausgeschaltet halten“).

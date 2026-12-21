@@ -11,7 +11,7 @@ from .labels import describe_device
 from .notify import EVENT_KINDS, EVENT_LABELS
 from homeassistant.util import dt as dt_util
 
-VERSION = "0.28.5"
+VERSION = "0.29.0"
 from .helpers import area_candidates, detect_kind
 from .room import default_room
 from .schedule import validate_schedule
@@ -25,7 +25,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     for cmd in (
         ws_config, ws_candidates, ws_status, ws_subscribe, ws_save_room, ws_delete_room,
         ws_save_settings, ws_override, ws_preview_device, ws_push_device, ws_device_entities,
-        ws_notify_test, ws_exercise, ws_bleed, ws_health, ws_report_preview, ws_notify_info,
+        ws_notify_test, ws_notify_log, ws_notify_log_clear, ws_exercise, ws_bleed, ws_health, ws_report_preview, ws_notify_info,
         ws_suggestions, ws_suggestion_apply, ws_export, ws_import, ws_dismiss_drop,
         ws_guest, ws_cost_split,
     ):
@@ -358,6 +358,24 @@ def ws_device_entities(hass, connection, msg):
     connection.send_result(msg["id"], {
         t["entity_id"]: describe_device(hass, t["entity_id"], base) for t in room.get("thermostats", [])
     })
+
+
+@websocket_api.websocket_command({vol.Required("type"): "smartheat/notify/log"})
+@websocket_api.async_response
+async def ws_notify_log(hass, connection, msg):
+    """Every message SmartHeat sent (or holds back), newest first – also the ones deleted on the phone."""
+    m = _mgr(hass)
+    connection.send_result(msg["id"], {"items": m.notifier.log(), "version": VERSION})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "smartheat/notify/log_clear"})
+@websocket_api.async_response
+async def ws_notify_log_clear(hass, connection, msg):
+    m = _mgr(hass)
+    m.store.runtime["notify_log"] = []
+    m.store.async_delay_save_runtime()
+    connection.send_result(msg["id"], {"items": []})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "smartheat/notify/test", vol.Required("service"): str,

@@ -78,6 +78,7 @@ Unterstützt werden:
 **Bedienung & Benachrichtigungen**
 - Panel komplett auf Deutsch, auch am Handy; Einstellungen in Tabs mit Suche; Dashboard-Karten für Räume (`custom:smartheat-room-card`) und das Heizsystem (`custom:smartheat-system-card`)
 - Benachrichtigungen an Gruppen/Handys, nur an Personen zu Hause. Abwesende bekommen sie bei Ankunft, wenn sie noch aktuell sind.
+- Seite „Meldungen“: alle verschickten Benachrichtigungen der letzten 30 Tage, auch am Handy gelöschte – mit Messwerten und „Für Analyse kopieren“
 - **Kritische Benachrichtigungen** für Fehler (z. B. Kesselstörung, Heizkörper bleibt kalt): kommen sofort, auch in der Ruhezeit
 - Statistik je Raum und Haus, Wochenbericht, Sprachsteuerung über Assist (Deutsch), Heizplan-Vorschläge aus euren Heimkehrzeiten
 - Sicherung (Export/Import)

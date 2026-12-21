@@ -37,5 +37,6 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         rooms[area_id]["config"] = {k: v for k, v in room.cfg.items() if k not in ("schedule", "profiles")}
     runtime = {k: mgr.store.runtime.get(k) for k in ("presence_log", "tado_writes", "overshoot", "base_heat",
                                                       "room_temp", "external")}
+    runtime["notify_log"] = list(mgr.store.runtime.get("notify_log") or [])[-60:]
     return async_redact_data({"version": entry.version, "settings": dict(mgr.store.settings),
                               "house": house, "rooms": rooms, "runtime": runtime}, TO_REDACT)

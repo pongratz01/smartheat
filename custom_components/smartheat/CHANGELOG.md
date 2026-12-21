@@ -1,5 +1,11 @@
 # SmartHeat – Änderungen
 
+## 0.29.0
+
+- Neue Seite **„Meldungen“** im Panel: alle Benachrichtigungen, die SmartHeat verschickt hat – auch wenn sie am Handy gelöscht wurden. Mit Uhrzeit, Text, ob kritisch, an wen sie ging, wer sie später bei der Heimkehr bekam und welche nicht mehr zugestellt wurde (mit Grund, z. B. „Grund war vorbei, bevor jemand heimkam“). Unter „Details“ die Messwerte, die zur Meldung geführt haben. Filter nach „Kritisch“ und Raum.
+- **„Für Analyse kopieren“** legt eine Meldung samt Messwerten in die Zwischenablage (oder alle gefilterten auf einmal) – zum Weitergeben, wenn eine Meldung unplausibel wirkt.
+- Gespeichert werden die letzten 30 Tage (höchstens 300 Meldungen). Zusätzlich landet jede Meldung im Logbuch von Home Assistant und in der Diagnose-Datei.
+
 ## 0.28.5
 
 - Kein falsches „Heizkörper wird nicht warm“ mehr, wenn das Thermostat selbst schon (fast) seine Solltemperatur misst. Ein Tado direkt am Heizkörper meldet dann zwar „heizt“, öffnet aber nur noch ein wenig – der Raum wird langsam warm, ein Fehler ist das nicht. Gezählt wird nur noch ein Thermostat, das heizt und selbst noch mindestens 0,5 K unter seinem Sollwert misst.

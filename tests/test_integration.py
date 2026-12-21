@@ -806,6 +806,17 @@ async def test_notifications_presence_groups(hass, setup):
     assert any("Schimmel" in t for t in titles) and not any("prüfen" in t for t in titles)
     assert "(seit" in got["mama"][-1]["message"]
 
+    # protocol: every message is kept (also after it was deleted on the phone), with who got it when
+    log = n.log()
+    mould = next(e for e in log if e["kind"] == "mould_risk")
+    assert sorted(mould["sent"]) == ["mobile_app_kind", "mobile_app_papa"] and mould["queued"] == ["mobile_app_mama"]
+    assert mould["later"][0]["dev"] == "mobile_app_mama" and mould["data"] == {"surface_rh": 84}
+    problem = next(e for e in log if e["kind"] == "sensor_problem")
+    assert problem["dropped"][0]["dev"] == "mobile_app_mama" and "vorbei" in problem["dropped"][0]["why"]
+    await client.send_json({"id": 81, "type": "smartheat/notify/log"})
+    res = (await client.receive_json())["result"]
+    assert res["items"][0]["kind"] == "sensor_problem" and len(res["items"]) == 3      # newest first
+
     # window open too long while nobody is home -> everybody gets it
     for p in ("person.papa", "person.mama", "person.kind"):
         hass.states.async_set(p, "not_home")

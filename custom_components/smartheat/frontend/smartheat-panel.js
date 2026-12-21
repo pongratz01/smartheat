@@ -215,6 +215,14 @@ button { font:inherit; color:inherit; }
 .room-top { display:flex; gap:14px; align-items:center; }
 .room h2, .h2 { font-weight:500; font-size:17px; margin:0 0 2px; }
 .say { font-size:15px; } .sub { color:var(--ink2); font-size:14px; }
+.logday { margin:16px 0 6px; font-size:14px; font-weight:500; color:var(--ink2); }
+.logday:first-child { margin-top:0; }
+.logrow { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--line); }
+.logrow.crit .logtime { color:var(--bad, #db4437); }
+.logtime { width:46px; flex:none; font-variant-numeric:tabular-nums; color:var(--ink2); padding-top:1px; }
+.logbody { flex:1; min-width:0; }
+.logdata { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:6px; font-size:12.5px; }
+.logdata i { font-style:normal; color:var(--ink2); margin-right:3px; }
 .tbl { border-collapse:collapse; } .tbl th { font-weight:500; color:var(--ink2); font-size:12px; padding:4px 6px; border-bottom:1px solid var(--line); } .tbl td { padding:5px 6px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
 .state-ico { display:inline-flex; align-items:center; gap:6px; }
 .heat { color:var(--heatc); } .cool { color:var(--blue); } .ok { color:var(--sage); } .warnc { color:var(--warn); } .badc { color:var(--bad); }
@@ -510,6 +518,70 @@ class SmartHeatPanel extends HTMLElement {
     if ((view === "room" && this.st.tab === "setup") || view === "settings") this._loadHealth();
     if (view === "settings") this.ws("smartheat/notify/info").then((i) => { this.config.notify_info = i; if (this.st.view === "settings") this.render(); }).catch(() => {});
     if (view === "stats" || (view === "room" && this.st.tab === "stats")) this._loadStats();
+    if (view === "messages") this._loadLog();
+  }
+  async _loadLog(onlyIfNew = false) {
+    const before = JSON.stringify(this.notifyLog || null);
+    try { const r = await this.ws("smartheat/notify/log"); this.notifyLog = r.items || []; } catch (e) { this.notifyLog = this.notifyLog || []; }
+    if (this.st.view === "messages" && (!onlyIfNew || JSON.stringify(this.notifyLog) !== before)) this.render();
+  }
+
+  /* -------------------------------------------------------------- Meldungen (Protokoll) */
+  _devName(d) { return String(d || "").replace(/^notify\./, "").replace(/^mobile_app_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()); }
+  _logExport(e) {
+    return { smartheat: this.config.version, at: e.at, kind: e.kind, room: e.room, title: e.title, text: e.text,
+      critical: e.critical, data: e.data, sent: e.sent, queued: e.queued, later: e.later, dropped: e.dropped };
+  }
+  _messages() {
+    const all = this.notifyLog;
+    if (!all) return `<div class="card">Meldungen werden geladen …</div>`;
+    const f = this.st.logFilter || "all";
+    const rooms = [...new Set(all.filter((e) => e.room).map((e) => e.room))].sort();
+    const items = all.filter((e) => f === "all" || (f === "critical" ? e.critical : e.room === f));
+    const t = (x) => new Date(x).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const day = (x) => { const d = new Date(x), n = new Date(); const diff = Math.round((new Date(n.toDateString()) - new Date(d.toDateString())) / 864e5);
+      return diff === 0 ? "Heute" : diff === 1 ? "Gestern" : d.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }); };
+    const labels = this.config.notify_events || {};
+    let last = ""; const rows = items.map((e) => {
+      const head = day(e.at) !== last ? `<h3 class="logday">${esc(last = day(e.at))}</h3>` : "";
+      const who = [];
+      if (e.sent?.length) who.push(`gesendet an ${e.sent.map((d) => esc(this._devName(d))).join(", ")}`);
+      for (const l of e.later || []) who.push(`${esc(this._devName(l.dev))} bekam sie um ${t(l.at)} Uhr (bei Ankunft)`);
+      const waiting = (e.queued || []).filter((d) => !(e.later || []).some((l) => l.dev === d) && !(e.dropped || []).some((x) => x.dev === d));
+      if (waiting.length) who.push(`wartet auf Heimkehr: ${waiting.map((d) => esc(this._devName(d))).join(", ")}`);
+      for (const x of e.dropped || []) who.push(`${esc(this._devName(x.dev))}: ${esc(x.why)}`);
+      const data = Object.entries(e.data || {}).filter(([k, v]) => v !== null && v !== "" && typeof v !== "object");
+      const open = this.st.logOpen === e.id;
+      return `${head}<div class="logrow ${e.critical ? "crit" : ""}">
+        <div class="logtime">${t(e.at)}</div>
+        <div class="logbody">
+          <div>${e.critical ? `<span class="badge badb">Kritisch</span> ` : ""}<b>${esc(e.title)}</b></div>
+          <div class="sub" style="margin-top:2px">${esc(e.text)}</div>
+          <div class="sub" style="margin-top:4px;font-size:12px">${esc(labels[e.kind] || e.kind)}${who.length ? ` · ${who.join(" · ")}` : ""}</div>
+          ${open ? `<div class="logdata">${data.map(([k, v]) => `<span><i>${esc(k)}</i> ${esc(String(v))}</span>`).join("")}${!data.length ? `<span class="sub">keine weiteren Werte</span>` : ""}</div>` : ""}
+          <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+            <button class="pill" data-act="logopen" data-id="${esc(e.id)}">${open ? "Details zu" : "Details"}</button>
+            <button class="pill" data-act="logcopy" data-id="${esc(e.id)}">Für Analyse kopieren</button>
+          </div>
+        </div></div>`; }).join("");
+    return `<div class="card">
+      <p class="sub">Alle Meldungen, die SmartHeat verschickt hat (oder noch zurückhält) – auch wenn du sie am Handy gelöscht hast. Mit „Für Analyse kopieren“ kommen Text und Messwerte in die Zwischenablage. Gespeichert werden die letzten 30 Tage; zusätzlich stehen sie im Logbuch von Home Assistant.</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center">
+        <button class="pill ${f === "all" ? "on" : ""}" data-act="logfilter" data-f="all">Alle (${all.length})</button>
+        <button class="pill ${f === "critical" ? "on" : ""}" data-act="logfilter" data-f="critical">Kritisch</button>
+        ${rooms.map((r) => `<button class="pill ${f === r ? "on" : ""}" data-act="logfilter" data-f="${esc(r)}">${esc(r)}</button>`).join("")}
+        <span style="flex:1"></span>
+        ${items.length ? `<button class="pill" data-act="logcopyall">Diese ${items.length} kopieren</button>` : ""}
+        ${this.isAdmin && all.length ? `<button class="pill" data-act="logclear">Protokoll leeren</button>` : ""}
+      </div></div>
+      <div class="card">${rows || `<p class="sub">Noch keine Meldungen${f !== "all" ? " für diese Auswahl" : ""}. Neue erscheinen hier, sobald SmartHeat etwas verschickt.</p>`}</div>`;
+  }
+  async _copyText(txt) {
+    try { await navigator.clipboard.writeText(txt); this.toast("In die Zwischenablage kopiert – einfach im Chat einfügen."); }
+    catch (e) {   // older browsers / no permission: show it to select by hand
+      const ta = document.createElement("textarea"); ta.value = txt; ta.style.cssText = "position:fixed;inset:10% 5%;z-index:99;height:80%;width:90%";
+      this.shadowRoot.appendChild(ta); ta.select(); ta.addEventListener("blur", () => ta.remove()); this.toast("Text markiert – jetzt kopieren.");
+    }
   }
   _newRoom(areaId) {
     const a = this.area(areaId);
@@ -597,6 +669,7 @@ class SmartHeatPanel extends HTMLElement {
     else if (v === "stats") { title = "Statistik"; body = this._houseStats(); }
     else if (v === "energy") { title = "Energie"; body = this._energy(); }
     else if (v === "system") { title = "Heizsystem"; body = this._system(); }
+    else if (v === "messages") { title = "Meldungen"; body = this._messages(); }
     else if (v === "settings") { title = "Einstellungen"; body = this._settings(); }
     else { title = this.area(this.st.room).name; body = this._room(); }
     root.innerHTML = `
@@ -610,6 +683,7 @@ class SmartHeatPanel extends HTMLElement {
           <button class="${v === "stats" ? "on" : ""}" data-act="nav" data-view="stats">Statistik</button>
           <button class="${v === "system" ? "on" : ""}" data-act="nav" data-view="system">Heizsystem</button>
           <button class="${v === "energy" ? "on" : ""}" data-act="nav" data-view="energy">Energie</button>
+          <button class="${v === "messages" ? "on" : ""}" data-act="nav" data-view="messages">Meldungen</button>
           ${this.isAdmin ? `<button class="${v === "settings" ? "on" : ""}" data-act="nav" data-view="settings">Einstellungen</button>` : ""}</div>` : ""}
       </div>
       <div class="wrap">${body}</div>
@@ -639,6 +713,7 @@ class SmartHeatPanel extends HTMLElement {
     }
     const root = this.shadowRoot.getElementById("root");
     const act = this.shadowRoot.activeElement;
+    if (this.st.view === "messages") { clearTimeout(this._logT); this._logT = setTimeout(() => this._loadLog(true), 1500); return; }
     if (this.st.view === "home") {
       const g = root.querySelector("#home-live");
       if (g && !(act && g.contains(act))) this._swap(g, this._homeLive());
@@ -2464,6 +2539,13 @@ ${h.tado ? `<div class="card"><span class="h2">Tado</span>
       switch (act) {
         case "menu": this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); break;
         case "back": this.go(this.st.back === "settings" ? "settings" : "home"); break;
+        case "logfilter": this.st.logFilter = el.dataset.f; this.render(); break;
+        case "logopen": this.st.logOpen = this.st.logOpen === el.dataset.id ? null : el.dataset.id; this.render(); break;
+        case "logcopy": { const e = (this.notifyLog || []).find((x) => x.id === el.dataset.id); if (e) this._copyText(JSON.stringify(this._logExport(e), null, 1)); break; }
+        case "logcopyall": { const f = this.st.logFilter || "all";
+          const items = (this.notifyLog || []).filter((e) => f === "all" || (f === "critical" ? e.critical : e.room === f));
+          this._copyText(JSON.stringify(items.map((e) => this._logExport(e)), null, 1)); break; }
+        case "logclear": if (confirm("Alle gespeicherten Meldungen löschen?")) { this.notifyLog = (await this.ws("smartheat/notify/log_clear")).items; this.render(); } break;
         case "nav": if (el.dataset.stab) { this.st.stab = el.dataset.stab; this.st.sq = ""; } this.go(el.dataset.view); break;
         case "stab": this.st.stab = el.dataset.stab; this.st.sq = ""; try { localStorage.setItem("smartheat-stab", el.dataset.stab); } catch (e) { /* ignore */ } this.render(); break;
         case "sq":

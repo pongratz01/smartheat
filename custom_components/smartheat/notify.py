@@ -1,7 +1,9 @@
 """Push notifications to selected phones (notify.* services, e.g. the Companion App)."""
 from __future__ import annotations
 
+import json
 import logging
+import secrets
 from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant
@@ -391,6 +393,40 @@ class Notifier:
         persons = self.hass.states.async_entity_ids("person")
         return bool(persons) and not any((st := self.hass.states.get(p)) and st.state == "home" for p in persons)
 
+    # ---- protocol: every message that went out (or waits), so a deleted push can be found again
+    LOG_MAX = 300
+    LOG_DAYS = 30
+
+    def _log(self, kind: str, area_id: str | None, data: dict, title: str, text: str, critical: bool) -> dict:
+        now = dt_util.now()
+        log = self.manager.store.runtime.setdefault("notify_log", [])
+        try:
+            clean = json.loads(json.dumps(data or {}, default=str))
+        except (TypeError, ValueError):
+            clean = {}
+        entry = {"id": f"{int(now.timestamp() * 1000)}-{secrets.token_hex(3)}", "at": now.isoformat(), "kind": kind, "area_id": area_id,
+                 "room": self._room(area_id) if area_id else None, "title": title, "text": text,
+                 "critical": critical, "data": clean, "sent": [], "queued": [], "later": [], "dropped": []}
+        log.append(entry)
+        cut = now - timedelta(days=self.LOG_DAYS)
+        while log and (len(log) > self.LOG_MAX or (dt_util.parse_datetime(log[0]["at"]) or now) < cut):
+            log.pop(0)
+        self.manager.store.async_delay_save_runtime()
+        # also into Home Assistant's logbook (Verlauf/Logbuch), if available
+        if self.hass.services.has_service("logbook", "log"):
+            self.hass.async_create_task(self.hass.services.async_call(
+                "logbook", "log", {"name": "SmartHeat", "message": f"{title} – {text}", "domain": "smartheat"},
+                blocking=False))
+        return entry
+
+    def _log_entry(self, log_id: str | None) -> dict | None:
+        if not log_id:
+            return None
+        return next((e for e in reversed(self.manager.store.runtime.get("notify_log") or []) if e["id"] == log_id), None)
+
+    def log(self) -> list[dict]:
+        return list(reversed(self.manager.store.runtime.get("notify_log") or []))
+
     async def async_handle(self, kind: str, area_id: str | None, data: dict) -> int:
         """Deliver an event to everybody subscribed – now, or on arrival. Returns number sent."""
         if kind not in EVENT_KINDS:
@@ -413,6 +449,7 @@ class Notifier:
         quiet = self._quiet(now) and kind != "window_long"
         nobody = self._nobody_home()
         sent = 0
+        entry = self._log(kind, area_id, data, title, text, self.critical(kind))
         for dev in devices:
             action = self._deliver_now(kind, self.person_for(dev), nobody, quiet)
             if action == "send":
@@ -420,14 +457,20 @@ class Notifier:
                                          self.manager.notify_actions(kind, area_id, data),
                                          critical=self.critical(kind)):
                     sent += 1
+                    entry["sent"].append(dev)
+                else:
+                    entry["dropped"].append({"dev": dev, "why": "Versand fehlgeschlagen"})
             elif action == "queue":
-                self._enqueue(dev, kind, area_id, data, now)
+                self._enqueue(dev, kind, area_id, data, now, entry["id"])
+                entry["queued"].append(dev)
+            else:
+                entry["dropped"].append({"dev": dev, "why": "nachts nicht gesendet" if kind in NIGHT_DROP else "nicht gesendet"})
         return sent
 
-    def _enqueue(self, dev: str, kind: str, area_id: str | None, data: dict, now: datetime) -> None:
+    def _enqueue(self, dev: str, kind: str, area_id: str | None, data: dict, now: datetime, log_id: str | None = None) -> None:
         q = self.manager.store.runtime.setdefault("notify_queue", {}).setdefault(dev, {})
         q[f"{kind}|{area_id}|{data.get('entity_id')}"] = {
-            "kind": kind, "area_id": area_id, "data": data, "created": now.isoformat(),
+            "kind": kind, "area_id": area_id, "data": data, "created": now.isoformat(), "log_id": log_id,
         }
         self.manager.store.async_delay_save_runtime()
 
@@ -444,14 +487,18 @@ class Notifier:
             for k in list(items):
                 item = items[k]
                 created = dt_util.parse_datetime(item["created"])
-                if (
-                    not created or now - created > timedelta(hours=24)
-                    or self.manager.notification_resolved(item["kind"], item["area_id"], item["data"])
-                ):
+                entry = self._log_entry(item.get("log_id"))
+                expired = not created or now - created > timedelta(hours=24)
+                if expired or self.manager.notification_resolved(item["kind"], item["area_id"], item["data"]):
                     del items[k]
+                    if entry is not None:
+                        entry["dropped"].append({"dev": dev, "why": "nach 24 Stunden verworfen" if expired
+                                                 else "Grund war vorbei, bevor jemand heimkam", "at": now.isoformat()})
                     continue
                 if item["kind"] in NIGHT_DROP and self.wood_night(now):
                     del items[k]              # a reminder from the evening is pointless next morning
+                    if entry is not None:
+                        entry["dropped"].append({"dev": dev, "why": "nachts verworfen", "at": now.isoformat()})
                     continue
                 person = self.person_for(dev)
                 home = person is None or self.is_home(person) is not False
@@ -467,6 +514,8 @@ class Notifier:
                                          self.manager.notify_actions(item["kind"], item["area_id"], item["data"]),
                                          critical=self.critical(item["kind"])):
                     sent += 1
+                    if entry is not None:
+                        entry["later"].append({"dev": dev, "at": now.isoformat(), "text": text})
             if not items:
                 del queue[dev]
         self.manager.store.async_delay_save_runtime()

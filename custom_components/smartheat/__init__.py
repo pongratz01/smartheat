@@ -77,6 +77,7 @@ class SmartHeatManager:
         self._vac_unsub = None
         self.day_remap: dict = {}
         self.free_days: dict = {}               # date -> reason text
+        self.z2m_seen: dict = {}                # Zigbee2MQTT device name -> time of its last message
         self._free_checked: datetime | None = None
 
     # ------------------------------------------------------------- presence
@@ -912,6 +913,36 @@ class SmartHeatManager:
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_notify_action))
         self._track_ac_units()
         self.update_presence()
+        await self._watch_z2m()
+
+    # ---- Zigbee2MQTT: every message of a device counts as a sign of life
+    # (Home Assistant does not record unchanged values again, so a thermostat at a steady
+    # temperature looked silent although it answered every request)
+    @callback
+    def z2m_message(self, topic: str) -> None:
+        base = str(self.store.settings.get("z2m_base_topic") or "zigbee2mqtt").rstrip("/") + "/"
+        if not topic.startswith(base):
+            return
+        name = topic[len(base):]
+        if not name or name.startswith("bridge") or name.rsplit("/", 1)[-1] in ("set", "get", "availability"):
+            return
+        self.z2m_seen[name] = dt_util.utcnow()
+
+    async def _watch_z2m(self) -> None:
+        self.z2m_seen = getattr(self, "z2m_seen", {})
+        if "mqtt" not in self.hass.config.components:
+            return
+        try:
+            from homeassistant.components import mqtt  # noqa: PLC0415
+            base = str(self.store.settings.get("z2m_base_topic") or "zigbee2mqtt").rstrip("/")
+
+            @callback
+            def _msg(msg) -> None:
+                self.z2m_message(msg.topic)
+
+            self._unsubs.append(await mqtt.async_subscribe(self.hass, f"{base}/#", _msg, qos=0))
+        except Exception as err:  # noqa: BLE001 - only a better sign of life
+            _LOGGER.debug("SmartHeat: no Zigbee2MQTT watch: %s", err)
 
     async def async_stop(self) -> None:
         if getattr(self, "_ac_unsub", None):

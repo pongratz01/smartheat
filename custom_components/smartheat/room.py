@@ -730,10 +730,17 @@ class RoomController:
                     return dt_util.utc_from_timestamp(float(raw) / (1000 if float(raw) > 1e11 else 1))
                 t = dt_util.parse_datetime(str(raw))
                 if t is not None:
-                    return t if t.tzinfo else t.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+                    t = t if t.tzinfo else t.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+                    therm = next((x for x in self.cfg.get("thermostats", []) if x["entity_id"] == eid), {})
+                    msg = (getattr(self.manager, "z2m_seen", None) or {}).get(therm.get("z2m_name") or "")
+                    return max(t, msg) if msg is not None else t
             except (TypeError, ValueError):
                 pass
         seen, _ = device_last_seen(self.hass, eid)
+        therm = next((t for t in self.cfg.get("thermostats", []) if t["entity_id"] == eid), {})
+        msg = (getattr(self.manager, "z2m_seen", None) or {}).get(therm.get("z2m_name") or "")
+        if msg is not None and (seen is None or msg > seen):
+            seen = msg                      # any message from the device, also with unchanged values
         return seen
 
     def link_problem(self, eid: str | None = None) -> bool:
@@ -1526,6 +1533,12 @@ class RoomController:
                                 brake_setpoint(self.current_temperature, decision.temp,
                                                low=float(self.settings["frost_temp"])),
                                 decision.reason, decision.until)
+        if hvac == "auto" and (decision.reason not in ("schedule", "night") or self._brake or ts.auto_tries >= 3):
+            # Sonoff backup: in "auto" it follows its own uploaded schedule, and writing a setpoint
+            # switches it to manual ("heat") – which SmartHeat then switched back to "auto" again
+            # every 15 minutes. So "auto" only to follow the plan; anything else (boost, brake, away,
+            # or a device that keeps refusing auto / runs another schedule) in plain "heat".
+            hvac = "heat"
         if hvac != "off" and decision.temp is not None:
             lo = float(state.attributes.get("min_temp", 4))
             hi = float(state.attributes.get("max_temp", 35))
@@ -1539,7 +1552,11 @@ class RoomController:
         # going back to "heat" after a few tries, accept that instead of fighting forever
         strict = hvac == "auto" and therm.get("kind") == KIND_SONOFF and ts.auto_tries < 3
         mode_ok = actual_hvac == hvac if strict else _same_mode(actual_hvac, hvac, therm.get("kind"))
-        if strict and actual_hvac == "heat" and ts.hvac == "auto" and ts.sent_at and not force:
+        if hvac == "heat" and actual_hvac == "auto" and therm.get("kind") == KIND_SONOFF and therm.get("device_backup"):
+            mode_ok = False     # boost/brake: leave its own schedule, or that overwrites the setpoint
+        if strict and ts.hvac == "auto" and ts.sent_at and not force and (
+                actual_hvac == "heat" or (actual_temp is not None and temp is not None and abs(float(actual_temp) - temp) >= 0.05)):
+            # refused auto, or its own schedule shows another temperature
             if now - ts.sent_at >= timedelta(minutes=float(self.settings["resync_minutes"])):
                 ts.auto_tries += 1
         matches = mode_ok and (temp is None or (actual_temp is not None and abs(float(actual_temp) - temp) < 0.05))
@@ -1584,7 +1601,7 @@ class RoomController:
         try:
             if not mode_ok:
                 await self._call("set_hvac_mode", {"entity_id": eid, "hvac_mode": hvac})
-            if temp is not None:
+            if temp is not None and not (hvac == "auto" and therm.get("kind") == KIND_SONOFF):
                 await self._call("set_temperature", {"entity_id": eid, "temperature": temp})
             self.last_error = None
         except Exception as err:  # noqa: BLE001 - keep the room running

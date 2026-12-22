@@ -2146,3 +2146,52 @@ async def test_ac_heat_window_per_weekday(hass, setup):
     assert mgr.ac.heat_from_next(at(2026, 12, 7, 22, 0)) == "08:30"          # tomorrow = holiday
 
 
+
+
+async def test_sonoff_backup_auto_without_setpoint_and_z2m_sign_of_life(hass, setup, freezer):
+    """Werkstatt: a Sonoff in 'auto' switched itself to 'heat' after every setpoint write, and
+    SmartHeat switched it back every 15 min. A thermostat at a steady temperature looked silent
+    because Home Assistant does not record unchanged values – Zigbee2MQTT messages count now."""
+    area, calls, client, set_state, ws_factory = setup
+    published = []
+
+    async def _pub(call):
+        published.append(dict(call.data))
+
+    hass.services.async_register("mqtt", "publish", _pub)
+    mgr = hass.data[DOMAIN]["manager"]
+    from custom_components.smartheat.websocket import _clean_room
+    flat = {d: [{"start": "00:00", "temp": 10.0}] for d in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    room = await mgr.async_save_room(area.id, _clean_room(hass, area.id, {
+        "thermostats": [{"entity_id": "climate.bad_trv", "kind": "sonoff_trvzb", "z2m_name": "Werkstatt TRV",
+                         "device_backup": True}], "schedule": flat, "night_setback": {"enabled": False},
+        "overshoot_protect": False}), push_schedule=False)
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.bad_trv").state == "auto"
+    assert not [c for c in calls if c[0] == "set_temperature"]       # auto: no setpoint write
+
+    async def tick(n):
+        for _ in range(n):
+            freezer.tick(timedelta(minutes=1))
+            mgr.z2m_message("zigbee2mqtt/Werkstatt TRV")   # it answers, values unchanged
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    set_state("auto", 10.0)                                 # its own schedule shows 10 °C
+    await hass.async_block_till_done()
+    n = len(calls)
+    await tick(180)
+    assert calls[n:] == []                                  # nothing to do for 3 hours
+    assert not room.link_problem()
+    assert not [p for p in published if p["topic"].endswith("/get")]   # never had to ask
+    assert room.status()["silent_thermostats"] == []
+    # boost: plain "heat" with a setpoint
+    await room.async_boost(24, 30)
+    await hass.async_block_till_done()
+    st = hass.states.get("climate.bad_trv")
+    assert st.state == "heat" and st.attributes["temperature"] > 10
+    # bridge and command topics are no sign of life
+    mgr.z2m_seen.clear()
+    mgr.z2m_message("zigbee2mqtt/bridge/state")
+    mgr.z2m_message("zigbee2mqtt/Werkstatt TRV/set")
+    assert mgr.z2m_seen == {}

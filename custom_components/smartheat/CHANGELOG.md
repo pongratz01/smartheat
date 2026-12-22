@@ -1,5 +1,10 @@
 # SmartHeat – Änderungen
 
+## 0.29.1
+
+- Kein falsches „Thermostat antwortet nicht“ mehr bei Thermostaten, deren Werte sich gerade nicht ändern (z. B. Werkstatt konstant auf 10 °C). Home Assistant speichert unveränderte Werte nicht neu, deshalb sah SmartHeat keine Antwort – obwohl das Thermostat jede Anfrage beantwortet hat. SmartHeat hört jetzt direkt bei Zigbee2MQTT mit: jede Nachricht des Geräts zählt als Lebenszeichen.
+- Sonoff mit Notfall-Zeitplan: SmartHeat hat im Modus „auto“ zusätzlich die Temperatur geschrieben. Das schaltet das Sonoff auf „heat“ (manuell), und SmartHeat hat es alle 15 Minuten wieder auf „auto“ gestellt – ein ständiges Hin und Her. Jetzt: „auto“ nur, solange der Heizplan gilt (die Temperatur kommt dann aus dem Zeitplan am Gerät), sonst (Boost, Abwesenheit, Bremse) „heat“ mit Temperatur. Übernimmt das Gerät „auto“ nicht oder zeigt sein Zeitplan eine andere Temperatur, bleibt SmartHeat nach drei Versuchen bei „heat“.
+
 ## 0.29.0
 
 - Neue Seite **„Meldungen“** im Panel: alle Benachrichtigungen, die SmartHeat verschickt hat – auch wenn sie am Handy gelöscht wurden. Mit Uhrzeit, Text, ob kritisch, an wen sie ging, wer sie später bei der Heimkehr bekam und welche nicht mehr zugestellt wurde (mit Grund, z. B. „Grund war vorbei, bevor jemand heimkam“). Unter „Details“ die Messwerte, die zur Meldung geführt haben. Filter nach „Kritisch“ und Raum.
